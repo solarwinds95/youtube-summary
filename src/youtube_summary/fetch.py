@@ -58,11 +58,9 @@ def _classify_error(stderr: str) -> str:
 def fetch_meta(url: str) -> dict:
     """Fetch video metadata as dict via yt-dlp --dump-single-json."""
     _check_tools()
-    result = subprocess.run(
+    result = _run_ytdlp(
         ["yt-dlp", "--dump-single-json", "--no-warnings", url],
-        capture_output=True,
-        text=True,
-        timeout=120,
+        err_kind="metadata",
     )
     if result.returncode != 0:
         kind = _classify_error(result.stderr)
@@ -122,14 +120,23 @@ def _reported_path(stdout: str) -> Path | None:
 
 
 def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
-    """Download subtitle VTT. auto=True → automatic captions.
+    """Download subtitle VTT. auto=True -> automatic captions.
 
     Returns the Path on success, or None when the video simply has no track in
     that language. A genuine failure (network, age gate, geo block) raises
     FetchError instead, so callers can tell "no subtitles" from "could not ask".
+
+    yt-dlp does not report a path for subtitle downloads: ``--print
+    after_move:filepath`` emits nothing when ``--skip-download`` is in play,
+    even though the .vtt is written. The files present before the run are
+    recorded and diffed afterwards to identify what this call produced, which
+    also avoids mistaking a leftover file from an earlier run for this one.
     """
     _check_tools()
     outdir.mkdir(parents=True, exist_ok=True)
+
+    before = {p.resolve() for p in outdir.glob("*.vtt")}
+
     args = [
         "yt-dlp",
         "--write-auto-sub" if auto else "--write-sub",
@@ -138,7 +145,6 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
         "--skip-download",
         "--no-warnings",
         "-o", str(outdir / "%(id)s.%(ext)s"),
-        "--print", "after_move:filepath",
         url,
     ]
     result = _run_ytdlp(args, err_kind="subtitle")
@@ -148,12 +154,14 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
         kind = _classify_error(result.stderr)
         raise FetchError(kind, result.stderr.strip() or "yt-dlp subtitle fetch failed")
 
-    reported = _reported_path(result.stdout)
-    if reported is not None and reported.suffix == ".vtt":
-        return reported
-
-    # Nothing reported: the video has no track in that language.
-    return None
+    produced = [p for p in outdir.glob("*.vtt") if p.resolve() not in before]
+    if not produced:
+        return None
+    # Prefer the file matching the requested language when several appeared.
+    for candidate in produced:
+        if f".{lang}." in candidate.name:
+            return candidate
+    return sorted(produced)[0]
 
 
 def fetch_audio(url: str, outdir: Path) -> Path:

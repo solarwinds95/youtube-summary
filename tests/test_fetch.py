@@ -66,17 +66,27 @@ def test_fetch_subs_missing_returns_none(monkeypatch):
     assert result is None
 
 
-def test_fetch_subs_returns_reported_path(monkeypatch, tmp_path):
-    """成功的下載回傳 yt-dlp 用 --print 回報的路徑，不是靠 glob 猜。"""
+def test_fetch_subs_returns_newly_written_file(monkeypatch, tmp_path):
+    """成功下載回傳本次新產生的 .vtt（yt-dlp 對字幕不印路徑）。"""
     produced = tmp_path / "abc123.en.vtt"
-    produced.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n")
 
     def fake_run(args, **kw):
-        return subprocess.CompletedProcess(args, 0, stdout=str(produced), stderr="")
+        produced.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
-    assert got == produced
+    assert fetch_subs("https://example.com/v", "en", False, tmp_path) == produced
+
+
+def test_fetch_subs_prefers_requested_language(monkeypatch, tmp_path):
+    """同時產生多個字幕檔時，選出符合請求語言的那個。"""
+    def fake_run(args, **kw):
+        (tmp_path / "abc123.de.vtt").write_text("WEBVTT\n")
+        (tmp_path / "abc123.en.vtt").write_text("WEBVTT\n")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert fetch_subs("https://example.com/v", "en", False, tmp_path).name == "abc123.en.vtt"
 
 
 def test_fetch_subs_ignores_stale_files_in_outdir(monkeypatch, tmp_path):
@@ -226,3 +236,28 @@ def test_subprocess_timeout_constant_is_positive() -> None:
     import youtube_summary.fetch as f
 
     assert f._SUBPROCESS_TIMEOUT > 0, f"_SUBPROCESS_TIMEOUT 必須 > 0，得到 {f._SUBPROCESS_TIMEOUT}"
+
+
+def test_fetch_audio_ffmpeg_timeout_raises(monkeypatch, tmp_path):
+    """ffmpeg 逾時要拋 FetchError，不能讓原始 TimeoutExpired 冒出。"""
+    downloaded = tmp_path / "abc123.wav"
+    downloaded.write_bytes(b"RIFF....")
+
+    def fake_run(args, **kw):
+        if "yt-dlp" in str(args[0]):
+            return subprocess.CompletedProcess(args, 0, stdout=str(downloaded), stderr="")
+        raise subprocess.TimeoutExpired(cmd=args, timeout=120)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FetchError):
+        fetch_audio("https://example.com/v", tmp_path)
+
+
+def test_reported_path_ignores_non_path_lines(monkeypatch, tmp_path):
+    """`--print` 輸出可能夾雜警告文字，只接受真實存在的檔案路徑。"""
+    from youtube_summary.fetch import _reported_path
+
+    real = tmp_path / "real.mp4"
+    real.write_bytes(b"")
+    stdout = f"[youtube] extracting URL\nsome warning text\n{real}\n"
+    assert _reported_path(stdout) == real
