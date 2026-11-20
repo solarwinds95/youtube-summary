@@ -11,6 +11,9 @@ __all__ = ["check_local_only", "enforce_local_only"]
 # 區網 IP（例如 192.168.88.3）需明確列入，不能僅靠 loopback 判斷。
 ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "192.168.88.3"}
 
+# 輸出目錄白名單：僅允許寫入這些根目錄下的子路徑。
+ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_workspace",)
+
 _LOCAL_SCHEMES = ("http", "https")
 
 
@@ -19,8 +22,20 @@ def _normalize_netloc(netloc: str) -> str:
 
     ``http://::1:8000`` and ``http://[::1]:8000`` must be equivalent.
     IPv4 host:port and plain hostnames pass through unchanged.
+
+    Malformed inputs (e.g. bare ``::``, triple colons) are returned as-is
+    so urlparse can handle them without raising.
     """
-    if not netloc or ":" not in netloc or netloc.startswith("["):
+    if not netloc:
+        return netloc
+    # If already bracketed or has no colon, pass through
+    if netloc.startswith("[") or ":" not in netloc:
+        return netloc
+    # Triple-colon or other edge cases: try conservative parsing
+    # Count colons to detect obvious malformed cases
+    colon_count = netloc.count(":")
+    # If more than 3 colons or starts/ends with colon in odd ways, pass through
+    if colon_count > 3:
         return netloc
     head, sep, tail = netloc.rpartition(":")
     if tail.isdigit():
@@ -33,7 +48,7 @@ def _normalize_netloc(netloc: str) -> str:
 
 
 def _parse_url(url: str):
-    parsed = urlparse(url)
+    parsed = urlparse(str(url))
     normalized = _normalize_netloc(parsed.netloc)
     if normalized != parsed.netloc:
         parsed = parsed._replace(netloc=normalized)
@@ -57,6 +72,26 @@ def _endpoint_is_local(url: str) -> bool:
     return hostname.lower() in ALLOWED_HOSTS
 
 
+def _output_dir_is_allowed(output_dir: str) -> bool:
+    """Check if output_dir is in the ALLOWED_OUTPUT_DIRS whitelist.
+
+    Uses os.path.realpath() for normalization and path prefix comparison
+    with os.sep boundary to prevent prefix attacks (e.g. /Volumes/Mini_4TB/ai_workspace_evil).
+    """
+    if not isinstance(output_dir, str):
+        return False
+    # Normalize the output directory path
+    real_output = os.path.realpath(output_dir)
+    for allowed in ALLOWED_OUTPUT_DIRS:
+        real_allowed = os.path.realpath(allowed)
+        # Must be exact match or prefix with path separator boundary
+        if real_output == real_allowed:
+            return True
+        if real_output.startswith(real_allowed + os.sep):
+            return True
+    return False
+
+
 def check_local_only(config: dict, output_dir: str) -> list[str]:
     """Return violation messages; an empty list means compliant.
 
@@ -65,7 +100,7 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
         endpoints. This does not mean the configuration is complete: when there
         are no providers, "which endpoint should be used" is the caller's
         responsibility, not local_guard's.
-      * output_dir must be an existing local directory.
+      * output_dir must be an existing local directory AND in the ALLOWED_OUTPUT_DIRS whitelist.
     """
     violations: list[str] = []
 
@@ -81,20 +116,29 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
             if not isinstance(provider, dict):
                 violations.append(f"provider[{index}] must be an object")
                 continue
-            if provider.get("command"):
-                # A local command contacts no remote endpoint.
-                continue
+            command = provider.get("command")
+            has_valid_command = isinstance(command, str) and command.strip()
+
             base_url = provider.get("baseUrl")
-            if not isinstance(base_url, str) or not base_url:
+            if base_url is not None:
+                # 有 baseUrl 就一定要检查，不管有沒有 command
+                if not isinstance(base_url, str) or not base_url:
+                    violations.append(
+                        f"provider[{index}] missing baseUrl and no local command"
+                    )
+                elif not _endpoint_is_local(base_url):
+                    violations.append(f"non-local endpoint: {base_url}")
+            elif not has_valid_command:
                 violations.append(
                     f"provider[{index}] missing baseUrl and no local command"
                 )
-                continue
-            if not _endpoint_is_local(base_url):
-                violations.append(f"non-local endpoint: {base_url}")
 
     if not isinstance(output_dir, str) or not os.path.isdir(output_dir):
         violations.append(f"output_dir is not a local directory: {output_dir}")
+    elif not _output_dir_is_allowed(output_dir):
+        violations.append(
+            f"output_dir is not in allowed output dirs: {output_dir}"
+        )
 
     return violations
 
