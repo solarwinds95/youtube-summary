@@ -77,7 +77,7 @@ _MERGE_MAX_GAP = 0.5
 def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
     """Merge auto-caption rows that repeat the tail of the preceding row.
 
-    YouTube auto-captions split a sentence across adjacent cues and repeat
+    YouTube auto-captions split one sentence across adjacent cues and repeat
     the trailing words, e.g.::
 
         00:00:05.318 --> 00:00:07.974
@@ -89,11 +89,11 @@ def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
     A row is merged into the previous one only when BOTH hold:
 
     * the two rows are adjacent in time (gap within ``_MERGE_MAX_GAP``), and
-    * the later text opens with the trailing words of the earlier text
-      (word-level overlap, ignoring punctuation).
+    * the later text opens with the trailing words of the earlier text.
 
-    Word-level matching is required: a raw substring test would merge
-    unrelated rows such as ``"we went there"`` followed by ``"went"``.
+    Merging *concatenates* the two rows and drops the repeated overlap; it
+    never discards a row outright. Keeping only the longer side would silently
+    lose any words unique to the shorter one.
     """
     if not cues:
         return cues
@@ -108,9 +108,9 @@ def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
         adjacent = -_MERGE_MAX_GAP <= gap <= _MERGE_MAX_GAP
 
         overlap = _tail_head_overlap(prev_words, curr_words)
-        # Auto-captions repeat the tail word(s) across cues that butt up
-        # against each other (gap == 0). A single shared word only counts
-        # when the timing is exactly contiguous; otherwise require two.
+        # Adjacent auto-caption rows normally share their boundary word, but a
+        # row can also repeat several whole words. Require two shared words
+        # unless the timing is exactly contiguous.
         contiguous = abs(gap) <= _MERGE_MAX_GAP
         repeats = overlap >= 2 or (overlap == 1 and contiguous)
 
@@ -118,16 +118,37 @@ def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
             merged.append(dict(cue))
             continue
 
+        # Append only the words the later row adds, preserving everything the
+        # earlier row already contributed.
+        tail_words = _words_with_spans(cue["text"])[overlap:]
+        tail = " ".join(w for w, _ in tail_words) if _is_spaced(cue["text"]) else "".join(w for w, _ in tail_words)
+        prev["text"] = (prev["text"].rstrip() + (" " + tail if tail and _is_spaced(prev["text"]) else tail)).strip()
         prev["end"] = max(prev["end"], cue["end"])
-        # Keep the longer text; the shorter one is the repeated fragment.
-        if len(curr_words) > len(prev_words):
-            prev["text"] = cue["text"]
     return merged
 
 
+_CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
+_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[0-9A-Za-z]+")
+
+
 def _words(text: str) -> list[str]:
-    """Lowercase word tokens with punctuation removed (CJK kept as-is)."""
-    return re.findall(r"[0-9a-zA-Z\u4e00-\u9fff]+", text.lower())
+    """Tokenise text into words; CJK characters count as one token each.
+
+    Splitting CJK per character is required for auto-caption overlap
+    detection: a whole Chinese clause tokenised as one unit can never share
+    a tail with the next cue, so Chinese captions would never merge.
+    """
+    return [w.lower() for w in _WORD_RE.findall(text)]
+
+
+def _words_with_spans(text: str) -> list[tuple[str, int]]:
+    """Like :func:`_words` but keeps each token's character offset."""
+    return [(m.group(0).lower(), m.start()) for m in _WORD_RE.finditer(text)]
+
+
+def _is_spaced(text: str) -> bool:
+    """True when the text is written with spaces (Latin script)."""
+    return " " in text.strip()
 
 
 def _tail_head_overlap(prev_words: list[str], curr_words: list[str]) -> int:

@@ -348,3 +348,56 @@ def test_to_taiwan_propagates_opencc_failure(monkeypatch) -> None:
     monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: FakeResult())
     with pytest.raises(RuntimeError):
         m._to_taiwan_opencc("項目")
+
+
+# ── Haiku 第四輪盲審：合併時內容遺失 ─────────────────────
+
+def test_merge_preserves_both_sides_content() -> None:
+    """合併必須保留兩邊獨有的詞，不能只取一邊。
+
+    早期實作直接 `prev["text"] = cue["text"]` 或反向賦值，會讓其中一邊
+    獨有的詞永久消失。真實的自動字幕是「後句 = 前句尾 + 新內容」，
+    兩邊都有對方沒有的部分。
+    """
+    cases = [
+        ("alpha beta gamma", "gamma delta epsilon zeta", ["alpha", "beta", "delta", "epsilon", "zeta"]),
+        ("one two three four five", "five six", ["one", "two", "three", "four", "six"]),
+    ]
+    for first, second, required in cases:
+        vtt = (
+            "WEBVTT\n\n"
+            f"00:00:01.000 --> 00:00:02.000\n{first}\n\n"
+            f"00:00:02.000 --> 00:00:03.000\n{second}\n"
+        )
+        result = parse_vtt(vtt)
+        assert len(result) == 1, f"應合併，得到 {[c['text'] for c in result]}"
+        merged = result[0]["text"]
+        for word in required:
+            assert word in merged, f"{word!r} 在合併後遺失: {merged!r}"
+
+
+def test_merge_preserves_time_span() -> None:
+    """合併後必須覆蓋兩段的完整時間。"""
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nfirst part\n\n"
+        "00:00:02.000 --> 00:00:05.000\npart done\n"
+    )
+    result = parse_vtt(vtt)
+    assert len(result) == 1
+    assert result[0]["start"] == 1.0
+    assert result[0]["end"] == 5.0
+
+
+def test_merge_works_for_chinese_captions() -> None:
+    """中文自動字幕也要能合併（CJK 必須逐字分詞）。"""
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\n今天我們去看海\n\n"
+        "00:00:02.000 --> 00:00:03.000\n看海很好\n"
+    )
+    result = parse_vtt(vtt)
+    assert len(result) == 1, f"中文重複尾字未被合併: {[c['text'] for c in result]}"
+    merged = result[0]["text"]
+    assert "今天我們" in merged, f"前半內容遺失: {merged!r}"
+    assert "很好" in merged, f"後半內容遺失: {merged!r}"

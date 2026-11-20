@@ -28,3 +28,7 @@ src/youtube_summary/vtt.py|    if isinstance(description, str) and len(descripti
 # ── vtt: to_taiwan ──
 src/youtube_summary/vtt.py|    if source_lang in ("zh-TW", "zh-Hant"):|    if False:
 src/youtube_summary/vtt.py|    if result.returncode != 0:|    if False:
+# ── 合併時保留雙方內容（Haiku 第 4 輪）──
+src/youtube_summary/vtt.py|        tail_words = _words_with_spans(cue["text"])[overlap:]|        tail_words = []
+# ── CJK 逐字分詞（中文才能合併）──
+src/youtube_summary/vtt.py|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[0-9A-Za-z]+")|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[0-9A-Za-z]+")
