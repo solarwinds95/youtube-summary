@@ -56,6 +56,9 @@ def _classify_error(stderr: str) -> str:
         return "rate_limited"
     if "not a bot" in s or "confirm you" in s:
         return "bot_check"
+    # yt-dlp refuses over-long videos with the configured limit.
+    if "longer than" in s or "maximum duration" in s or "video is too long" in s:
+        return "too_long"
     if "unable to download" in s or ("timeout" in s and "connection" in s):
         return "network"
     return "unknown"
@@ -96,7 +99,6 @@ _NO_SUBTITLE_MARKERS = (
     "subtitles are not available",
     "unable to download video subtitles",
     "no subtitle",
-    "requested format is not available",
 )
 
 
@@ -112,14 +114,18 @@ def _run_ytdlp(args: list[str], *, err_kind: str = "unknown") -> subprocess.Comp
     """Run yt-dlp, converting a timeout into a FetchError.
 
     The caller decides what a non-zero exit means, because "no subtitle track"
-    and "video unavailable" both exit non-zero.
+    and "video unavailable" both exit non-zero. ``err_kind`` names the operation
+    in the timeout message so the log says which fetch timed out.
     """
     try:
         return subprocess.run(
             args, capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT
         )
     except subprocess.TimeoutExpired as exc:
-        raise FetchError("network", f"yt-dlp timed out after {_SUBPROCESS_TIMEOUT}s") from exc
+        raise FetchError(
+            "network",
+            f"yt-dlp {err_kind} timed out after {_SUBPROCESS_TIMEOUT}s",
+        ) from exc
 
 
 def _reported_path(stdout: str) -> Path | None:
@@ -249,7 +255,9 @@ def fetch_audio(url: str, outdir: Path) -> Path:
     except subprocess.TimeoutExpired as exc:
         raise FetchError("unknown", "ffmpeg timed out during re-encode") from exc
     if ff.returncode != 0:
-        raise FetchError("no_audio", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
+        # A conversion failure is not the same as "this video has no audio
+        # stream", which is what no_audio means elsewhere.
+        raise FetchError("unknown", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
     return target
 
 

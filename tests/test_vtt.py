@@ -84,11 +84,17 @@ def test_parse_vtt_short_time_format(tmp_path) -> None:
 
 
 def test_parse_vtt_zh_tw_fixture(tmp_path) -> None:
-    """ted_zh_tw.vtt：人工字幕標頭、時間格式正確。"""
+    """ted_zh_tw.vtt：人工字幕標頭、時間格式正確。
+
+    工單驗收要求「cue 數正確」，所以斷言精確數量與內容，不是只驗 >= 1。
+    """
     text = _read_fixture("ted_zh_tw.vtt")
     result = parse_vtt(text)
-    assert isinstance(result, list)
-    assert len(result) >= 1
+    assert len(result) == 2, f"應為 2 個 cue，得到 {len(result)}"
+    assert result[0]["text"] == "今天我要談一個重要的專案"
+    assert result[0]["start"] == 0.0
+    assert result[0]["end"] == 3.0
+    assert result[1]["text"] == "這個軟體改變了我們的資料庫架構"
 
 
 # ── pick_source ─────────────────────────────────────────────────────

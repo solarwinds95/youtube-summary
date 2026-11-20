@@ -462,3 +462,22 @@ def test_default_whitelist_is_not_empty() -> None:
     finally:
         # 還原原始值（雖然對本次驗證已無影響，為了良好習慣）
         lg_mod.ALLOWED_OUTPUT_DIRS = original_dirs
+
+def test_enforce_lists_all_violations_for_three_or_more() -> None:
+    """enforce 必須列出全部違規，不是只列前兩條。"""
+    config = {
+        "providers": [
+            {"baseUrl": "https://api.openai.com"},
+            {"baseUrl": "http://192.168.1.99"},
+            {"name": "no-url-no-command"},
+        ]
+    }
+    with pytest.raises(SystemExit) as exc:
+        enforce_local_only(config, "/tmp/x")
+    message = str(exc.value)
+    assert "api.openai.com" in message
+    assert "192.168.1.99" in message
+    assert "missing baseUrl and no local command" in message
+    assert "output_dir is not a local directory" in message
+    # 至少 4 條違規都要列出
+    assert message.count("  - ") >= 4, f"只列了 {message.count('  - ')} 條"

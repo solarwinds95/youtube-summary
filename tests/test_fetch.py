@@ -410,3 +410,70 @@ def test_classify_transient_external_conditions(stderr, kind) -> None:
     from youtube_summary.fetch import _classify_error
 
     assert _classify_error(stderr) == kind
+
+
+# ── 三票整體審查發現的缺口（main 補）─────────────────────
+
+def test_classify_too_long() -> None:
+    """工單列出 too_long，必須真的有路徑產生它。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("Video is longer than 3 hours") == "too_long"
+    assert _classify_error("maximum duration exceeded") == "too_long"
+
+
+def test_requested_format_is_not_treated_as_missing_subtitles() -> None:
+    """格式錯誤不等於「沒有字幕」，不能靜默回 None。"""
+    from youtube_summary.fetch import _means_no_subtitles
+
+    assert not _means_no_subtitles("requested format is not available")
+
+
+def test_ffmpeg_failure_is_not_classified_as_no_audio(monkeypatch, tmp_path):
+    """ffmpeg 轉碼失敗 ≠ 沒有音訊串流。"""
+    downloaded = tmp_path / "abc123.wav"
+    downloaded.write_bytes(b"RIFF....")
+
+    def fake_run(args, **kw):
+        if "yt-dlp" in str(args[0]):
+            return subprocess.CompletedProcess(args, 0, stdout=str(downloaded), stderr="")
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="conversion failed")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FetchError) as exc:
+        fetch_audio("https://example.com/v", tmp_path)
+    assert exc.value.kind != "no_audio", "轉碼失敗不該歸為沒有音訊串流"
+
+
+def test_no_shell_true_anywhere() -> None:
+    """工單要求所有 subprocess 呼叫都不用 shell=True。"""
+    import inspect
+
+    import youtube_summary.fetch as f
+
+    src = inspect.getsource(f)
+    assert "shell=True" not in src, "發現 shell=True"
+
+
+def test_run_ytdlp_timeout_names_the_operation(monkeypatch):
+    """逾時訊息要說出是哪個操作逾時，err_kind 不能是死參數。"""
+    def fake_run(args, **kw):
+        raise subprocess.TimeoutExpired(cmd=args, timeout=120)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FetchError) as exc:
+        fetch_meta("https://example.com/v")
+    assert "metadata" in str(exc.value), f"訊息未指出操作: {exc.value}"
+
+
+def test_fetch_meta_age_restricted(monkeypatch):
+    """年齡限制要在 fetch_meta 路徑上真的拋 age_restricted。"""
+    def fake_run(args, **kw):
+        return subprocess.CompletedProcess(
+            args, 1, stdout="", stderr="ERROR: Sign in to confirm your age"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FetchError) as exc:
+        fetch_meta("https://example.com/v")
+    assert exc.value.kind == "age_restricted"
