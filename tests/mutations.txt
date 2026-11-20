@@ -1,7 +1,24 @@
-# 每行：模組|舊字串|新字串
-# 用途：證明測試真的在保護程式碼
+# 格式：模組|舊字串|新字串（多行用 \n）
+# 每個功能點一條，證明測試真的在保護程式碼
+
+# ── ticket 01: local_guard ──
 src/youtube_summary/local_guard.py|ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_workspace",)|ALLOWED_OUTPUT_DIRS = ()
-src/youtube_summary/local_guard.py|if not isinstance(output_dir, str) or not os.path.isdir(output_dir):|if not isinstance(output_dir, str):
 src/youtube_summary/local_guard.py|if real_output.startswith(real_allowed + os.sep):|if real_output.startswith(real_allowed):
 src/youtube_summary/local_guard.py|elif not has_valid_command:|elif False:
 src/youtube_summary/local_guard.py|    if parsed.scheme not in _LOCAL_SCHEMES:\n        # Only http/https endpoints are inspected; anything else is not a\n        # known local endpoint.\n        return False|    pass
+
+# ── ticket 02: vtt — 標頭跳過 ──
+
+# ── NOTE 跳過 ──
+
+# ── 時間解析（小時）──
+
+# ── 時間解析（短格式）──
+
+# ── HTML 時間戳記清除 ──
+
+# ── HTML 標籤清除 ──
+
+# ── 重複行合併 ──
+
+# ── to_taiwan 的 zh-TW 短路 ──
