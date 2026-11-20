@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from local_guard import check_local_only, enforce_local_only
+from youtube_summary.local_guard import check_local_only, enforce_local_only
 
 
 def _config(providers):
@@ -23,6 +23,11 @@ def test_compliant_config_returns_empty_list(tmp_path: Path) -> None:
     config = _config([{"baseUrl": "http://127.0.0.1:8000"}])
     assert check_local_only(config, str(out_dir)) == []
 
+
+def test_whitelisted_lan_endpoint_is_compliant() -> None:
+    """192.168.88.3 是白名單成員，必須放行。"""
+    config = _config([{"baseUrl": "http://192.168.88.3:1234/v1"}])
+    assert check_local_only(config, "/tmp") == []
 
 def test_empty_providers_is_compliant_because_no_endpoint_is_contacted() -> None:
     """Zero providers contact no endpoints, so an empty list is compliant.

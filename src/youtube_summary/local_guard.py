@@ -2,27 +2,16 @@
 
 from __future__ import annotations
 
-import ipaddress
 import os
 from urllib.parse import urlparse
 
 __all__ = ["check_local_only", "enforce_local_only"]
 
+# 啟動時合規白名單：只有這幾個 host 才被視為本地端點。
+# 區網 IP（例如 192.168.88.3）需明確列入，不能僅靠 loopback 判斷。
+ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "192.168.88.3"}
+
 _LOCAL_SCHEMES = ("http", "https")
-
-
-def _is_loopback_hostname(hostname: str | None) -> bool:
-    """Return True only for loopback hosts (localhost, 127.x, ::1)."""
-    if hostname is None:
-        return False
-    name = hostname.strip().lower()
-    if name == "localhost":
-        return True
-    try:
-        return ipaddress.ip_address(name).is_loopback
-    except ValueError:
-        # Fail-safe: a host we cannot interpret is not treated as local.
-        return False
 
 
 def _normalize_netloc(netloc: str) -> str:
@@ -52,6 +41,7 @@ def _parse_url(url: str):
 
 
 def _endpoint_is_local(url: str) -> bool:
+    """Return True only when the URL's host is in ALLOWED_HOSTS."""
     try:
         parsed = _parse_url(str(url))
     except ValueError:
@@ -64,7 +54,7 @@ def _endpoint_is_local(url: str) -> bool:
     if hostname is None:
         # Fail-safe: cannot determine the host, do not let it pass silently.
         return False
-    return _is_loopback_hostname(hostname)
+    return hostname.lower() in ALLOWED_HOSTS
 
 
 def check_local_only(config: dict, output_dir: str) -> list[str]:
