@@ -4,3 +4,4 @@ __pycache__/
 .pytest_cache/
 src/*.egg-info/
 TASK.md
+.openclaw/
