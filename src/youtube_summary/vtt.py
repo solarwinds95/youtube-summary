@@ -24,7 +24,9 @@ def _parse_time_standard(time_str: str) -> float:
         parts = time_str.split(":")
         if len(parts) == 3:  # HH:MM:SS.mmm
             h, m, s = parts
-            if int(h) > 23 or int(m) > 59 or float(s) >= 60:
+            # Hours are unbounded: a caption track can describe a very long
+            # recording, so only minutes and seconds have a hard ceiling.
+            if int(m) > 59 or float(s) >= 60:
                 raise ValueError(f"time out of range: {time_str!r}")
             return int(h) * 3600 + int(m) * 60 + float(s)
         elif len(parts) == 2:  # MM:SS.mmm
@@ -51,7 +53,11 @@ def _parse_timing_line(line: str):
     start_str, end_str = match.group(1), match.group(2)
     if not end_str:
         raise ValueError(f"timing line is missing an end time: {line!r}")
-    return _parse_time_standard(start_str), _parse_time_standard(end_str)
+    start = _parse_time_standard(start_str)
+    end = _parse_time_standard(end_str)
+    if end < start:
+        raise ValueError(f"cue ends before it starts: {line!r}")
+    return start, end
 
 
 def _strip_html_and_time_markers(text: str) -> str:
@@ -68,36 +74,74 @@ def _strip_html_and_time_markers(text: str) -> str:
     return text
 
 
-def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
-    """Merge auto-caption rows where the next cue repeats the previous text.
 
-    YouTube auto-captions split one sentence across cues and repeat the
-    preceding words. We merge only when the current text *repeats* the
-    previous text; mere time adjacency is not duplication (normal captions
-    are back-to-back).
+# Auto-caption rows further apart than this are never the same sentence.
+_MERGE_MAX_GAP = 0.5
+
+
+def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
+    """Merge auto-caption rows that repeat the tail of the preceding row.
+
+    YouTube auto-captions split a sentence across adjacent cues and repeat
+    the trailing words, e.g.::
+
+        00:00:05.318 --> 00:00:07.974
+        the cool thing about these guys is that they have really...
+
+        00:00:07.974 --> 00:00:12.616
+        really really long trunks
+
+    A row is merged into the previous one only when BOTH hold:
+
+    * the two rows are adjacent in time (gap within ``_MERGE_MAX_GAP``), and
+    * the later text opens with the trailing words of the earlier text
+      (word-level overlap, ignoring punctuation).
+
+    Word-level matching is required: a raw substring test would merge
+    unrelated rows such as ``"we went there"`` followed by ``"went"``.
     """
     if not cues:
         return cues
+
     merged: list[dict] = [dict(cues[0])]
     for cue in cues[1:]:
         prev = merged[-1]
-        prev_text = prev["text"].strip()
-        curr_text = cue["text"].strip()
+        prev_words = _words(prev["text"])
+        curr_words = _words(cue["text"])
 
-        # Only merge when the current cue repeats part of the previous one.
-        overlaps = bool(prev_text) and (
-            curr_text.startswith(prev_text)
-            or prev_text.endswith(curr_text)
-            or curr_text in prev_text
-        )
-        if not overlaps:
+        gap = cue["start"] - prev["end"]
+        adjacent = -_MERGE_MAX_GAP <= gap <= _MERGE_MAX_GAP
+
+        overlap = _tail_head_overlap(prev_words, curr_words)
+        # Auto-captions repeat the tail word(s) across cues that butt up
+        # against each other (gap == 0). A single shared word only counts
+        # when the timing is exactly contiguous; otherwise require two.
+        contiguous = abs(gap) <= _MERGE_MAX_GAP
+        repeats = overlap >= 2 or (overlap == 1 and contiguous)
+
+        if not (adjacent and repeats):
             merged.append(dict(cue))
             continue
 
-        tail = curr_text[len(prev_text):].strip() if curr_text.startswith(prev_text) else ""
-        prev["end"] = cue["end"]
-        prev["text"] = prev_text + (" " + tail if tail else "")
+        prev["end"] = max(prev["end"], cue["end"])
+        # Keep the longer text; the shorter one is the repeated fragment.
+        if len(curr_words) > len(prev_words):
+            prev["text"] = cue["text"]
     return merged
+
+
+def _words(text: str) -> list[str]:
+    """Lowercase word tokens with punctuation removed (CJK kept as-is)."""
+    return re.findall(r"[0-9a-zA-Z\u4e00-\u9fff]+", text.lower())
+
+
+def _tail_head_overlap(prev_words: list[str], curr_words: list[str]) -> int:
+    """Length of the longest suffix of *prev_words* that prefixes *curr_words*."""
+    max_k = min(len(prev_words), len(curr_words))
+    for k in range(max_k, 0, -1):
+        if prev_words[-k:] == curr_words[:k]:
+            return k
+    return 0
 
 
 def parse_vtt(text: str) -> list[dict]:
@@ -171,7 +215,9 @@ def parse_vtt(text: str) -> list[dict]:
         i += 1
 
     flush()
-    cues.sort(key=lambda c: (c["start"], c["end"]))
+    # Reorder by start time only. ``sort`` is stable, so cues that begin at
+    # the same instant keep the order the document used.
+    cues.sort(key=lambda c: c["start"])
     return _merge_duplicate_rows(cues)
 
 

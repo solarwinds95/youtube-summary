@@ -256,3 +256,95 @@ def test_parse_vtt_missing_end_time_raises() -> None:
     """缺 end 時間是格式錯誤，必須 raise，不能靜默回空 list。"""
     with pytest.raises(ValueError):
         parse_vtt("WEBVTT\n\n00:00:01.000 -->\n沒有結束時間\n")
+
+
+# ── Haiku 第三輪盲審找到的問題（2026-11-20）─────────────────
+
+def test_merge_does_not_join_distant_identical_text() -> None:
+    """相隔很遠的相同文字不得合併。"""
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\n好\n\n"
+        "00:00:50.000 --> 00:00:51.000\n好\n"
+    )
+    result = parse_vtt(vtt)
+    assert len(result) == 2, f"被誤合併: {[(c['text'], c['start'], c['end']) for c in result]}"
+
+
+def test_merge_does_not_join_substring_words() -> None:
+    """子字串不得被當成重複（'went' 不是 'we went there' 的延續）。"""
+    for prev, curr in [
+        ("the cat sat", "a"),
+        ("we went there", "went"),
+    ]:
+        vtt = (
+            f"WEBVTT\n\n"
+            f"00:00:01.000 --> 00:00:02.000\n{prev}\n\n"
+            f"00:00:04.000 --> 00:00:05.000\n{curr}\n"
+        )
+        result = parse_vtt(vtt)
+        assert len(result) == 2, f"{prev!r} + {curr!r} 被誤合併: {[c['text'] for c in result]}"
+
+
+def test_merge_joins_contiguous_repeated_tail() -> None:
+    """真實自動字幕：時間相接且後句重複前句尾詞 → 合併。"""
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:05.318 --> 00:00:07.974\n"
+        "the cool thing is that they have really...\n\n"
+        "00:00:07.974 --> 00:00:12.616\n"
+        "really really long trunks\n"
+    )
+    result = parse_vtt(vtt)
+    assert len(result) == 1, f"應合併為 1，得到 {[c['text'] for c in result]}"
+    assert result[0]["start"] == 5.318
+    assert result[0]["end"] == 12.616
+
+
+def test_parse_vtt_rejects_end_before_start() -> None:
+    """end < start 是格式錯誤，必須 raise。"""
+    with pytest.raises(ValueError):
+        parse_vtt("WEBVTT\n\n00:00:05.000 --> 00:00:01.000\n倒置\n")
+
+
+def test_parse_vtt_allows_more_than_23_hours() -> None:
+    """小時無上限：長時間錄影的字幕可能超過 23 小時。"""
+    assert parse_vtt("WEBVTT\n\n100:00:01.000 --> 100:00:02.000\nx")[0]["start"] == 360001.0
+
+
+def test_parse_vtt_preserves_order_for_equal_starts() -> None:
+    """同一個 start 的多個 cue 必須保留原文件順序。"""
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:03.000\nX first\n\n"
+        "00:00:01.000 --> 00:00:02.000\nY second\n"
+    )
+    assert [c["text"] for c in parse_vtt(vtt)] == ["X first", "Y second"]
+
+
+def test_parse_vtt_blank_cue_is_dropped() -> None:
+    """只有時間行、沒有文字的 cue 不得出現在結果裡。"""
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\n字幕\n\n"
+        "00:00:03.000 --> 00:00:04.000\n\n"
+    )
+    result = parse_vtt(vtt)
+    assert len(result) == 1, f"空 cue 未被丟棄: {result}"
+    assert result[0]["text"] == "字幕"
+
+
+def test_to_taiwan_propagates_opencc_failure(monkeypatch) -> None:
+    """opencc 非零退出時必須 raise，不能靜默回傳原文。"""
+    import subprocess as sp
+
+    import youtube_summary.vtt as m
+
+    class FakeResult:
+        returncode = 1
+        stdout = ""
+        stderr = "boom"
+
+    monkeypatch.setattr(m.subprocess, "run", lambda *a, **k: FakeResult())
+    with pytest.raises(RuntimeError):
+        m._to_taiwan_opencc("項目")

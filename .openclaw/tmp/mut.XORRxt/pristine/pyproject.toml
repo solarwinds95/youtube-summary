@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=61.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "youtube-summary"
+version = "0.1.0"
+description = "Local-only endpoint guard for provider configuration"
+readme = "README.md"
+requires-python = ">=3.9"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[project.optional-dependencies]
+test = ["pytest>=7.0", "pytest-socket>=0.7.0"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# 測試期間禁止任何對外網路連線；只允許 loopback 與本機推論機。
+# 理由：這個工具的測試會處理影片內容，若測試過程外連等於資料外送。
+addopts = "--disable-socket --allow-hosts=127.0.0.1,localhost,::1,192.168.88.3"

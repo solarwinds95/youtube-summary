@@ -4,15 +4,27 @@ src/youtube_summary/local_guard.py|ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_
 src/youtube_summary/local_guard.py|if real_output.startswith(real_allowed + os.sep):|if real_output.startswith(real_allowed):
 src/youtube_summary/local_guard.py|elif not has_valid_command:|elif False:
 src/youtube_summary/local_guard.py|    if parsed.scheme not in _LOCAL_SCHEMES:\n        # Only http/https endpoints are inspected; anything else is not a\n        # known local endpoint.\n        return False|    pass
-# ── ticket 02: vtt ──
-# （等效突變：無 pending cue 時標頭/NOTE 本來就被忽略，不列入）
+# ── vtt: 時間解析 ──
 src/youtube_summary/vtt.py|            return int(h) * 3600 + int(m) * 60 + float(s)|            return int(m) * 60 + float(s)
 src/youtube_summary/vtt.py|            return int(m) * 60 + float(s)|            return float(s)
+src/youtube_summary/vtt.py|    if end < start:\n        raise ValueError(f"cue ends before it starts: {line!r}")|    if False:\n        pass
+src/youtube_summary/vtt.py|    if not end_str:\n        raise ValueError(f"timing line is missing an end time: {line!r}")|    if not end_str:\n        return None
+# ── vtt: 標籤清除 ──
 src/youtube_summary/vtt.py|    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "", text)|    pass
 src/youtube_summary/vtt.py|    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "", text)|    pass
-src/youtube_summary/vtt.py|        if not overlaps:|        if False:
-src/youtube_summary/vtt.py|    if source_lang in ("zh-TW", "zh-Hant"):|    if False:
-# ── cue 收集：不 flush 會丟資料 ──
+# ── vtt: cue 收集 ──
 src/youtube_summary/vtt.py|        timing = _parse_timing_line(line)\n        if timing is not None:\n            flush()|        timing = _parse_timing_line(line)\n        if timing is not None:
-# ── 缺 end 時間要報錯 ──
-src/youtube_summary/vtt.py|    if not end_str:\n        raise ValueError(f"timing line is missing an end time: {line!r}")|    if not end_str:\n        return None
+src/youtube_summary/vtt.py|        body = _strip_html_and_time_markers(" ".join(buffer)).strip()\n        if body:|        body = _strip_html_and_time_markers(" ".join(buffer)).strip()\n        if True:
+# ── vtt: 合併邏輯 ──
+src/youtube_summary/vtt.py|        repeats = overlap >= 2 or (overlap == 1 and contiguous)|        repeats = True
+# （adjacent 是等效突變：overlap>=2 那層已擋住遠距單詞重疊）
+src/youtube_summary/vtt.py|        if prev_words[-k:] == curr_words[:k]:|        if False:
+# ── vtt: 排序 ──
+src/youtube_summary/vtt.py|    cues.sort(key=lambda c: c["start"])|    cues.sort(key=lambda c: (c["start"], c["end"]))
+# ── vtt: pick_source 四種來源 ──
+src/youtube_summary/vtt.py|    if subtitle_langs:|    if False:
+src/youtube_summary/vtt.py|    if auto_langs:|    if False:
+src/youtube_summary/vtt.py|    if isinstance(description, str) and len(description) > 200:|    if False:
+# ── vtt: to_taiwan ──
+src/youtube_summary/vtt.py|    if source_lang in ("zh-TW", "zh-Hant"):|    if False:
+src/youtube_summary/vtt.py|    if result.returncode != 0:|    if False:
