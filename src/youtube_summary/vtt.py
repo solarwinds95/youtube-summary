@@ -9,11 +9,6 @@ import subprocess
 
 __all__ = ["parse_vtt", "pick_source", "to_taiwan"]
 
-_OPENCC_BIN = shutil.which("opencc") or "/opt/homebrew/bin/opencc"
-
-_OPENCC_ARGS = ["opencc", "-c", "s2twp.json"]
-
-
 # ── VTT parsing ──────────────────────────────────────────────────────
 
 def _parse_time_standard(time_str: str) -> float:
@@ -295,18 +290,27 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
 
 # ── to_taiwan ────────────────────────────────────────────────────────
 
+# ``opencc`` converts Simplified Chinese to Taiwanese Traditional. The binary
+# is resolved once at import time; a missing binary surfaces as
+# FileNotFoundError from the call site rather than silently skipping.
 _OPENCC_BIN = shutil.which("opencc") or "/opt/homebrew/bin/opencc"
-
-_OPENCC_ARGS = ["opencc", "-c", "s2twp.json"]
+_OPENCC_ARGS = (_OPENCC_BIN, "-c", "s2twp.json")
+_OPENCC_TIMEOUT_SECONDS = 30
 
 
 def _to_taiwan_opencc(text: str) -> str:
-    """Convert mainland Chinese to Taiwanese using opencc."""
+    """Convert mainland Chinese to Taiwanese using opencc.
+
+    Raises RuntimeError when opencc exits non-zero, and
+    subprocess.TimeoutExpired when it exceeds the timeout.
+    """
     result = subprocess.run(
-        [_OPENCC_BIN, "-c", "s2twp.json"],
+        _OPENCC_ARGS,
         input=text,
         capture_output=True,
         text=True,
+        timeout=_OPENCC_TIMEOUT_SECONDS,
+        check=False,
     )
     if result.returncode != 0:
         raise RuntimeError(f"opencc conversion failed: {result.stderr!r}")
