@@ -1,24 +1,18 @@
 # 格式：模組|舊字串|新字串（多行用 \n）
-# 每個功能點一條，證明測試真的在保護程式碼
-
 # ── ticket 01: local_guard ──
 src/youtube_summary/local_guard.py|ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_workspace",)|ALLOWED_OUTPUT_DIRS = ()
 src/youtube_summary/local_guard.py|if real_output.startswith(real_allowed + os.sep):|if real_output.startswith(real_allowed):
 src/youtube_summary/local_guard.py|elif not has_valid_command:|elif False:
 src/youtube_summary/local_guard.py|    if parsed.scheme not in _LOCAL_SCHEMES:\n        # Only http/https endpoints are inspected; anything else is not a\n        # known local endpoint.\n        return False|    pass
-
-# ── ticket 02: vtt — 標頭跳過 ──
-
-# ── NOTE 跳過 ──
-
-# ── 時間解析（小時）──
-
-# ── 時間解析（短格式）──
-
-# ── HTML 時間戳記清除 ──
-
-# ── HTML 標籤清除 ──
-
-# ── 重複行合併 ──
-
-# ── to_taiwan 的 zh-TW 短路 ──
+# ── ticket 02: vtt ──
+# （等效突變：無 pending cue 時標頭/NOTE 本來就被忽略，不列入）
+src/youtube_summary/vtt.py|            return int(h) * 3600 + int(m) * 60 + float(s)|            return int(m) * 60 + float(s)
+src/youtube_summary/vtt.py|            return int(m) * 60 + float(s)|            return float(s)
+src/youtube_summary/vtt.py|    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "", text)|    pass
+src/youtube_summary/vtt.py|    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "", text)|    pass
+src/youtube_summary/vtt.py|        if not overlaps:|        if False:
+src/youtube_summary/vtt.py|    if source_lang in ("zh-TW", "zh-Hant"):|    if False:
+# ── cue 收集：不 flush 會丟資料 ──
+src/youtube_summary/vtt.py|        timing = _parse_timing_line(line)\n        if timing is not None:\n            flush()|        timing = _parse_timing_line(line)\n        if timing is not None:
+# ── 缺 end 時間要報錯 ──
+src/youtube_summary/vtt.py|    if not end_str:\n        raise ValueError(f"timing line is missing an end time: {line!r}")|    if not end_str:\n        return None
