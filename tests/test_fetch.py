@@ -1,5 +1,6 @@
 """Unit tests for fetch layer — mock subprocess, no network."""
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -65,30 +66,29 @@ def test_fetch_subs_missing_returns_none(monkeypatch):
     assert result is None
 
 
-def test_fetch_subs_downloaded_returns_path(monkeypatch, tmp_path):
-    """When subtitles available, fetch_subs returns the Path."""
-    # Create a mock VTT file in tmp_path
-    vtt_file = tmp_path / "test_id.vtt"
-    vtt_file.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello\n")
+def test_fetch_subs_returns_reported_path(monkeypatch, tmp_path):
+    """成功的下載回傳 yt-dlp 用 --print 回報的路徑，不是靠 glob 猜。"""
+    produced = tmp_path / "abc123.en.vtt"
+    produced.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n")
 
     def fake_run(args, **kw):
-        # Simulate downloading by creating the file
-        import re
-        m = re.search(r"--sub-lang=(\S+)", " ".join(args))
-        lang = m.group(1) if m else "en"
-        # Create the file to simulate download
-        (tmp_path / "test_id.vtt").write_text(
-            f"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nHello in {lang}\n"
-        )
-        # Return success with empty stdout/stderr
+        return subprocess.CompletedProcess(args, 0, stdout=str(produced), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    assert got == produced
+
+
+def test_fetch_subs_ignores_stale_files_in_outdir(monkeypatch, tmp_path):
+    """outdir 裡的舊 .vtt 不得被當成本次下載的結果。"""
+    (tmp_path / "old_stale.vtt").write_text("上一部影片的字幕")
+
+    def fake_run(args, **kw):
+        # yt-dlp 什麼都沒寫出來
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = fetch_subs("https://example.com/v", "zz", False, tmp_path)
-    assert result is not None
-    assert result.exists()
-
-# ── 字幕找不到的各種 yt-dlp 措辭（main 補）───────────────────
+    assert fetch_subs("https://example.com/v", "zz", False, tmp_path) is None
 
 @pytest.mark.parametrize(
     "stderr",
@@ -146,14 +146,83 @@ def test_fetch_video_limits_resolution(monkeypatch, tmp_path):
     """抽幀用的影片要限制解析度，否則會抓原始高解析檔。"""
     captured = {}
 
+    produced = tmp_path / "video.mp4"
+    produced.write_bytes(b"")
+
     def fake_run(args, **kw):
         captured["args"] = args
-        # 假裝下載成功
-        (tmp_path / "video.mp4").write_bytes(b"")
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        return subprocess.CompletedProcess(args, 0, stdout=str(produced), stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     path = fetch_video("https://example.com/v", tmp_path, max_height=480)
     assert path.exists()
     flat = " ".join(str(a) for a in captured["args"])
     assert "height<=" in flat, f"沒有解析度限制: {flat}"
+
+
+# ── Haiku 首輪盲審指出的缺漏（main 補）─────────────────────
+
+def test_missing_tool_exits_with_message(monkeypatch, capsys):
+    """缺 yt-dlp 或 ffmpeg 時要明確報錯並 SystemExit。"""
+    monkeypatch.setattr(shutil, "which", lambda name: None)
+    with pytest.raises(SystemExit):
+        fetch_meta("https://example.com/v")
+    err = capsys.readouterr().err
+    assert "yt-dlp" in err or "ffmpeg" in err
+
+
+def test_fetch_subs_timeout_raises_network_error(monkeypatch, tmp_path):
+    """逾時是網路故障，不能偽裝成「沒有字幕」。"""
+    def fake_run(args, **kw):
+        raise subprocess.TimeoutExpired(cmd=args, timeout=120)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FetchError) as exc:
+        fetch_subs("https://example.com/v", "en", False, tmp_path)
+    assert exc.value.kind == "network"
+
+
+def test_fetch_audio_reexecodes_to_separate_file(monkeypatch, tmp_path):
+    """音訊要轉成 16kHz mono，且輸出檔與輸入檔不同（不能原地覆寫）。"""
+    downloaded = tmp_path / "abc123.wav"
+    downloaded.write_bytes(b"RIFF....")
+    calls = []
+
+    def fake_run(args, **kw):
+        calls.append([str(a) for a in args])
+        if "yt-dlp" in str(args[0]):
+            return subprocess.CompletedProcess(args, 0, stdout=str(downloaded), stderr="")
+        # ffmpeg
+        out = Path(args[-1])
+        out.write_bytes(b"RIFF....16k")
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    result = fetch_audio("https://example.com/v", tmp_path)
+
+    assert result.exists()
+    assert result != downloaded, "ffmpeg 不可原地覆寫輸入檔"
+    ff = [c for c in calls if c[0].endswith("ffmpeg")][0]
+    assert "-ar" in ff and "16000" in ff
+    assert "-ac" in ff and "1" in ff
+
+
+def test_classify_country_unavailable_is_geo() -> None:
+    """『unavailable in your country』也是地理限制，不能落到 unknown。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("This video is unavailable in your country") == "geo_blocked"
+
+
+def test_classify_does_not_overmatch_geo_word() -> None:
+    """『geo』單字不該亂命中（例如 geolocation 不一定是地理封鎖）。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("ERROR: geolocation field missing") != "geo_blocked"
+
+
+def test_subprocess_timeout_constant_is_positive() -> None:
+    """subprocess 逾時必須是正數；0 或負數等於沒有逾時。"""
+    import youtube_summary.fetch as f
+
+    assert f._SUBPROCESS_TIMEOUT > 0, f"_SUBPROCESS_TIMEOUT 必須 > 0，得到 {f._SUBPROCESS_TIMEOUT}"
