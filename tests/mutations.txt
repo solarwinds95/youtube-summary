@@ -35,7 +35,9 @@ src/youtube_summary/vtt.py|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u
 
 # ── ticket 03: fetch layer ──
 src/youtube_summary/fetch.py|        ["yt-dlp", "--dump-single-json", "--no-warnings", url],|        ["yt-dlp", url],
-src/youtube_summary/fetch.py|        if _means_no_subtitles(result.stderr.lower()):\n            return None|        if False:\n            return None
+src/youtube_summary/fetch.py|            if _means_no_subtitles(result.stderr.lower()):\n                return None|            if False:\n                return None
 src/youtube_summary/fetch.py|    if "sign in to confirm your age" in s:\n        return "age_restricted"|    if False:\n        return "age_restricted"
 src/youtube_summary/fetch.py|        "-f", f"best[height<={max_height}]",|        "-f", "best",
 src/youtube_summary/fetch.py|    if shutil.which(name) is None:\n            missing.append(name)|    if False:\n            missing.append(name)
+src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir
+src/youtube_summary/fetch.py|        produced = sorted(job_dir.glob("*.vtt"))|        produced = sorted(outdir.glob("*.vtt"))

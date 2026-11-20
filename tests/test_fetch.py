@@ -68,25 +68,29 @@ def test_fetch_subs_missing_returns_none(monkeypatch):
 
 def test_fetch_subs_returns_newly_written_file(monkeypatch, tmp_path):
     """成功下載回傳本次新產生的 .vtt（yt-dlp 對字幕不印路徑）。"""
-    produced = tmp_path / "abc123.en.vtt"
-
-    def fake_run(args, **kw):
-        produced.write_text("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhi\n")
-        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
-
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    assert fetch_subs("https://example.com/v", "en", False, tmp_path) == produced
+    monkeypatch.setattr(
+        subprocess, "run", _fake_ytdlp_writing({"name": "abc123.en.vtt"})
+    )
+    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    assert got is not None
+    assert got.name == "abc123.en.vtt"
+    assert got.parent == tmp_path
 
 
 def test_fetch_subs_prefers_requested_language(monkeypatch, tmp_path):
     """同時產生多個字幕檔時，選出符合請求語言的那個。"""
-    def fake_run(args, **kw):
-        (tmp_path / "abc123.de.vtt").write_text("WEBVTT\n")
-        (tmp_path / "abc123.en.vtt").write_text("WEBVTT\n")
+    def fake(args, **kw):
+        for i, a in enumerate(args):
+            if a == "-o":
+                job_dir = Path(args[i + 1]).parent
+                (job_dir / "abc123.de.vtt").write_text("WEBVTT\n")
+                (job_dir / "abc123.en.vtt").write_text("WEBVTT\n")
+                break
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
-    assert fetch_subs("https://example.com/v", "en", False, tmp_path).name == "abc123.en.vtt"
+    monkeypatch.setattr(subprocess, "run", fake)
+    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    assert got is not None and got.name == "abc123.en.vtt"
 
 
 def test_fetch_subs_ignores_stale_files_in_outdir(monkeypatch, tmp_path):
@@ -304,3 +308,76 @@ def test_fetch_meta_provides_all_advertised_keys(monkeypatch):
         "thumbnail", "upload_date",
     ):
         assert key in meta, f"缺少欄位 {key}"
+
+
+# ── Haiku 第三輪：並發與同名重寫（main 補）───────────────────
+
+def _fake_ytdlp_writing(filename_holder, content="WEBVTT\n"):
+    """回傳一個 fake subprocess.run，會在 -o 指定目錄下寫檔。"""
+    def fake(args, **kw):
+        for i, a in enumerate(args):
+            if a == "-o":
+                job_dir = Path(args[i + 1]).parent
+                (job_dir / filename_holder["name"]).write_text(content)
+                break
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+    return fake
+
+
+def test_fetch_subs_handles_in_place_rewrite(monkeypatch, tmp_path):
+    """同名檔被覆寫時仍要回傳它，不能誤判成「沒有字幕」。"""
+    (tmp_path / "vid.en.vtt").write_text("舊內容")
+    monkeypatch.setattr(
+        subprocess, "run", _fake_ytdlp_writing({"name": "vid.en.vtt"}, "新內容")
+    )
+    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    assert got is not None, "同名重寫被誤判成沒有字幕"
+    assert got.read_text() == "新內容"
+
+
+def test_fetch_subs_concurrent_calls_do_not_cross_files(monkeypatch, tmp_path):
+    """兩個並發呼叫不得拿到對方的檔案。"""
+    import threading
+
+    lock = threading.Lock()
+    counter = {"n": 0}
+
+    def fake(args, **kw):
+        with lock:
+            counter["n"] += 1
+            n = counter["n"]
+        for i, a in enumerate(args):
+            if a == "-o":
+                (Path(args[i + 1]).parent / f"vid{n}.en.vtt").write_text(f"c{n}")
+                break
+        return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    results = {}
+
+    def worker(name):
+        results[name] = fetch_subs("https://example.com/v", "en", False, tmp_path)
+
+    threads = [threading.Thread(target=worker, args=(n,)) for n in ("A", "B")]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    names = [p.name for p in results.values() if p is not None]
+    assert len(names) == 2, f"有呼叫沒拿到檔案: {results}"
+    assert len(set(names)) == 2, f"兩個呼叫拿到同一個檔案: {names}"
+
+
+def test_fetch_subs_failure_leaves_no_job_dir(monkeypatch, tmp_path):
+    """下載失敗時不留暫存子目錄。"""
+    def fake(args, **kw):
+        return subprocess.CompletedProcess(
+            args, 1, stdout="", stderr="ERROR: This video is unavailable"
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake)
+    with pytest.raises(FetchError):
+        fetch_subs("https://example.com/v", "en", False, tmp_path)
+    leftovers = [p for p in tmp_path.iterdir() if p.is_dir()]
+    assert leftovers == [], f"留下暫存目錄: {leftovers}"

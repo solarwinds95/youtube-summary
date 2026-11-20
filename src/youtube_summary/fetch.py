@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import tempfile
 import subprocess
 import sys
 import time
@@ -127,6 +128,24 @@ def _reported_path(stdout: str) -> Path | None:
     return None
 
 
+def _run_in_isolated_dir(url: str, outdir: Path, build_args, err_kind: str):
+    """Run one yt-dlp invocation in a directory of its own.
+
+    Sharing `outdir` between calls makes the before/after snapshot unreliable:
+    a concurrent call's output looks like ours, and an in-place rewrite of a
+    same-named file looks like nothing happened. Giving each invocation a
+    private subdirectory removes both failure modes by construction.
+
+    Returns (result, job_dir). The caller is responsible for moving whatever it
+    needs and cleaning up.
+    """
+    outdir.mkdir(parents=True, exist_ok=True)
+    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))
+    args = build_args(job_dir)
+    result = _run_ytdlp(args, err_kind=err_kind)
+    return result, job_dir
+
+
 def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
     """Download subtitle VTT. auto=True -> automatic captions.
 
@@ -134,42 +153,43 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
     that language. A genuine failure (network, age gate, geo block) raises
     FetchError instead, so callers can tell "no subtitles" from "could not ask".
 
-    yt-dlp does not report a path for subtitle downloads: ``--print
-    after_move:filepath`` emits nothing when ``--skip-download`` is in play,
-    even though the .vtt is written. The files present before the run are
-    recorded and diffed afterwards to identify what this call produced, which
-    also avoids mistaking a leftover file from an earlier run for this one.
+    yt-dlp prints nothing for `--print after_move:filepath` in subtitle mode
+    with `--skip-download`, even though the .vtt is written. Each call runs in
+    its own subdirectory, so whatever .vtt is there is unambiguously ours.
     """
     _check_tools()
-    outdir.mkdir(parents=True, exist_ok=True)
 
-    before = {p.resolve() for p in outdir.glob("*.vtt")}
+    def build(job_dir: Path) -> list[str]:
+        return [
+            "yt-dlp",
+            "--write-auto-sub" if auto else "--write-sub",
+            "--sub-lang", lang,
+            "--sub-format", "vtt",
+            "--skip-download",
+            "--no-warnings",
+            "-o", str(job_dir / "%(id)s.%(ext)s"),
+            url,
+        ]
 
-    args = [
-        "yt-dlp",
-        "--write-auto-sub" if auto else "--write-sub",
-        "--sub-lang", lang,
-        "--sub-format", "vtt",
-        "--skip-download",
-        "--no-warnings",
-        "-o", str(outdir / "%(id)s.%(ext)s"),
-        url,
-    ]
-    result = _run_ytdlp(args, err_kind="subtitle")
-    if result.returncode != 0:
-        if _means_no_subtitles(result.stderr.lower()):
+    result, job_dir = _run_in_isolated_dir(url, outdir, build, "subtitle")
+    try:
+        if result.returncode != 0:
+            if _means_no_subtitles(result.stderr.lower()):
+                return None
+            kind = _classify_error(result.stderr)
+            raise FetchError(kind, result.stderr.strip() or "yt-dlp subtitle fetch failed")
+
+        produced = sorted(job_dir.glob("*.vtt"))
+        if not produced:
             return None
-        kind = _classify_error(result.stderr)
-        raise FetchError(kind, result.stderr.strip() or "yt-dlp subtitle fetch failed")
-
-    produced = [p for p in outdir.glob("*.vtt") if p.resolve() not in before]
-    if not produced:
-        return None
-    # Prefer the file matching the requested language when several appeared.
-    for candidate in produced:
-        if f".{lang}." in candidate.name:
-            return candidate
-    return sorted(produced)[0]
+        # Prefer the file whose name carries the requested language.
+        matching = [p for p in produced if f".{lang}." in p.name]
+        chosen = (matching or produced)[0]
+        target = outdir / chosen.name
+        shutil.move(str(chosen), str(target))
+        return target
+    finally:
+        shutil.rmtree(job_dir, ignore_errors=True)
 
 
 def fetch_audio(url: str, outdir: Path) -> Path:
