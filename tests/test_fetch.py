@@ -261,3 +261,46 @@ def test_reported_path_ignores_non_path_lines(monkeypatch, tmp_path):
     real.write_bytes(b"")
     stdout = f"[youtube] extracting URL\nsome warning text\n{real}\n"
     assert _reported_path(stdout) == real
+
+
+def test_fetch_meta_maps_ytdlp_id_to_video_id(monkeypatch):
+    """yt-dlp 回報的欄位是 `id`，fetch_meta 要把它映射成 `video_id`。
+
+    真實的 --dump-single-json 輸出用 `id`；若只 setdefault("video_id", "")
+    會留下空字串，呼叫端拿不到影片識別碼。
+    """
+    payload = '{"id": "abc123", "title": "T", "duration": 5}'
+
+    def fake_run(args, **kw):
+        return subprocess.CompletedProcess(args, 0, stdout=payload, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    meta = fetch_meta("https://example.com/v")
+    assert meta["video_id"] == "abc123", f"video_id 應為 abc123，得到 {meta['video_id']!r}"
+
+
+def test_fetch_meta_invalid_json_raises_fetch_error(monkeypatch):
+    """yt-dlp 輸出非 JSON 時要拋 FetchError，不是讓 JSONDecodeError 冒出。"""
+    def fake_run(args, **kw):
+        return subprocess.CompletedProcess(args, 0, stdout="not json{{", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    with pytest.raises(FetchError):
+        fetch_meta("https://example.com/v")
+
+
+def test_fetch_meta_provides_all_advertised_keys(monkeypatch):
+    """回傳的 dict 一定包含工單列出的所有欄位。"""
+    payload = '{"id": "x", "title": "T"}'
+
+    def fake_run(args, **kw):
+        return subprocess.CompletedProcess(args, 0, stdout=payload, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    meta = fetch_meta("https://example.com/v")
+    for key in (
+        "title", "duration", "channel", "video_id", "chapters",
+        "subtitles", "automatic_captions", "description",
+        "thumbnail", "upload_date",
+    ):
+        assert key in meta, f"缺少欄位 {key}"

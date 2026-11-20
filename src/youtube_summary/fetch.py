@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
@@ -65,11 +66,18 @@ def fetch_meta(url: str) -> dict:
     if result.returncode != 0:
         kind = _classify_error(result.stderr)
         raise FetchError(kind, result.stderr.strip() or "yt-dlp command failed")
-    import json
-    data = json.loads(result.stdout)
-    # Normalise a few expected keys
+    try:
+        data = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise FetchError("unknown", f"yt-dlp produced invalid JSON: {exc}") from exc
+
+    # yt-dlp names the identifier "id"; the rest of this package uses
+    # "video_id", so map it and make sure every advertised key exists.
+    if not data.get("video_id"):
+        data["video_id"] = data.get("id", "")
     for key in ("title", "duration", "channel", "video_id", "chapters",
-                "automatic_captions", "description", "thumbnail", "upload_date"):
+                "subtitles", "automatic_captions", "description",
+                "thumbnail", "upload_date"):
         data.setdefault(key, "")
     return data
 
