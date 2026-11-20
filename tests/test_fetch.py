@@ -381,3 +381,32 @@ def test_fetch_subs_failure_leaves_no_job_dir(monkeypatch, tmp_path):
         fetch_subs("https://example.com/v", "en", False, tmp_path)
     leftovers = [p for p in tmp_path.iterdir() if p.is_dir()]
     assert leftovers == [], f"留下暫存目錄: {leftovers}"
+
+
+# ── Haiku 第四輪：洩漏與分類（main 補）─────────────────────
+
+def test_isolated_dir_cleaned_up_when_build_args_raises(tmp_path):
+    """build_args 拋錯時不得留下 fetch-* 暫存目錄。"""
+    from youtube_summary.fetch import _run_in_isolated_dir
+
+    def boom(job_dir):
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        _run_in_isolated_dir("https://example.com/v", tmp_path, boom, "test")
+    leftovers = [p.name for p in tmp_path.iterdir() if p.is_dir()]
+    assert leftovers == [], f"洩漏暫存目錄: {leftovers}"
+
+
+@pytest.mark.parametrize(
+    "stderr,kind",
+    [
+        ("HTTP Error 429: Too Many Requests", "rate_limited"),
+        ("Sign in to confirm you're not a bot", "bot_check"),
+    ],
+)
+def test_classify_transient_external_conditions(stderr, kind) -> None:
+    """429 與 bot 檢查是暫時性外部狀況，不能歸成 unknown。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error(stderr) == kind

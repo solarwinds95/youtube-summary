@@ -50,6 +50,12 @@ def _classify_error(stderr: str) -> str:
     # no audio stream present
     if "unavailable" in s and ("audio" in s or "no audio" in s):
         return "no_audio"
+    # Rate limiting and bot checks are transient external conditions, not
+    # "this video is broken"; callers should back off rather than give up.
+    if "429" in s or "too many requests" in s:
+        return "rate_limited"
+    if "not a bot" in s or "confirm you" in s:
+        return "bot_check"
     if "unable to download" in s or ("timeout" in s and "connection" in s):
         return "network"
     return "unknown"
@@ -141,8 +147,14 @@ def _run_in_isolated_dir(url: str, outdir: Path, build_args, err_kind: str):
     """
     outdir.mkdir(parents=True, exist_ok=True)
     job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))
-    args = build_args(job_dir)
-    result = _run_ytdlp(args, err_kind=err_kind)
+    try:
+        args = build_args(job_dir)
+        result = _run_ytdlp(args, err_kind=err_kind)
+    except BaseException:
+        # Anything raised between mkdtemp and a successful return would
+        # otherwise leave an orphaned fetch-* directory behind.
+        shutil.rmtree(job_dir, ignore_errors=True)
+        raise
     return result, job_dir
 
 
@@ -186,7 +198,14 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
         matching = [p for p in produced if f".{lang}." in p.name]
         chosen = (matching or produced)[0]
         target = outdir / chosen.name
-        shutil.move(str(chosen), str(target))
+        try:
+            shutil.move(str(chosen), str(target))
+        except OSError as exc:
+            # A read-only or full output directory must surface as a fetch
+            # failure, not as a bare PermissionError from deep inside shutil.
+            raise FetchError(
+                "unknown", f"could not move subtitle into {outdir}: {exc}"
+            ) from exc
         return target
     finally:
         shutil.rmtree(job_dir, ignore_errors=True)
