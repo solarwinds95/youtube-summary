@@ -32,3 +32,11 @@ src/youtube_summary/vtt.py|    if result.returncode != 0:|    if False:
 src/youtube_summary/vtt.py|        tail_words = _words_with_spans(cue["text"])[overlap:]|        tail_words = []
 # ── CJK 逐字分詞（中文才能合併）──
 src/youtube_summary/vtt.py|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[0-9A-Za-z]+")|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[0-9A-Za-z]+")
+
+# ── ticket 03: fetch layer ──
+src/youtube_summary/fetch.py|        ["yt-dlp", "--dump-single-json", "--no-warnings", url],|        ["yt-dlp", url],
+src/youtube_summary/fetch.py|        timeout=120,|        timeout=None,
+src/youtube_summary/fetch.py|        if _means_no_subtitles(stderr_lower):\n            return None|        if False:\n            return None
+src/youtube_summary/fetch.py|    if "sign in to confirm your age" in s:\n        return "age_restricted"|    if False:\n        return "age_restricted"
+src/youtube_summary/fetch.py|        "yt-dlp", "-f", f"best[height<={max_height}]",|        "yt-dlp", "-f", "best",
+src/youtube_summary/fetch.py|            _check_tools()\n|            pass\n
