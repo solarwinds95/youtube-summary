@@ -418,6 +418,33 @@ def test_nonexistent_dir_in_whitelist_is_violation(
     assert check_local_only(_config([]), str(missing)) != []
 
 
+def test_non_http_scheme_is_a_violation_even_on_whitelisted_host(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """ftp:// 或 file:// 即使 host 在白名單內也必須拒絕。"""
+    import youtube_summary.local_guard as lg
+    # Save original ALLOWED_OUTPUT_DIRS to restore after test
+    original_dirs = lg.ALLOWED_OUTPUT_DIRS
+    try:
+        # Ensure the default whitelist path exists for the test
+        real = "/Volumes/Mini_4TB/ai_workspace"
+        os.makedirs(real, exist_ok=True)
+        config = _config([{"baseUrl": "ftp://127.0.0.1/data"}])
+        result = check_local_only(config, real)
+        # ftp:// 雖然 host 在 127.0.0.1 白名單內，卻應該被拒絕
+        assert len(result) > 0, f"ftp://127.0.0.1/data 應違規，但得到 {result}"
+
+        config2 = _config([{"baseUrl": "file://127.0.0.1/etc/passwd"}])
+        result2 = check_local_only(config2, real)
+        assert len(result2) > 0, f"file://127.0.0.1/etc/passwd 應違規，但得到 {result2}"
+
+        config3 = _config([{"baseUrl": "file://localhost/etc/passwd"}])
+        result3 = check_local_only(config3, real)
+        assert len(result3) > 0, f"file://localhost/etc/passwd 應違規，但得到 {result3}"
+    finally:
+        lg.ALLOWED_OUTPUT_DIRS = original_dirs
+
+
 def test_default_whitelist_is_not_empty() -> None:
     """預設白名單必须非空，否则工具允许任何輸出目錄。"""
     import youtube_summary.local_guard as local_guard
