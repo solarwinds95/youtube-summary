@@ -100,7 +100,20 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
         endpoints. This does not mean the configuration is complete: when there
         are no providers, "which endpoint should be used" is the caller's
         responsibility, not local_guard's.
-      * output_dir must be an existing local directory AND in the ALLOWED_OUTPUT_DIRS whitelist.
+      * `command` 欄位僅用於判斷是否為「本地命令」（非空字串），
+        僅驗證 command 為非空字串，**不驗證命令本身是否為本地執行檔**。
+        例如 ``command="curl https://api.openai.com"`` 會被視為合規，
+        因為我們只檢查 baseUrl 是否為本地端點，而非 command 本身。
+        此為刻意的小範圍實作，更嚴格的命令白名單檢查屬於後續 ticket。
+      * output_dir 必須為存在的 local directory 且在 ALLOWED_OUTPUT_DIRS white list 中。
+
+    Violation messages format:
+      - "providers must be a list"
+      - "provider[{index}] must be an object"
+      - "provider[{index}] missing baseUrl and no local command"
+      - "non-local endpoint: {url}"
+      - "output_dir is not a local directory: {path}"
+      - "output_dir is not in allowed output dirs: {path}"
     """
     violations: list[str] = []
 
