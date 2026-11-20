@@ -17,6 +17,9 @@ test = ["pytest>=7.0", "pytest-socket>=0.7.0"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-# 測試期間禁止任何對外網路連線；只允許 loopback 與本機推論機。
-# 理由：這個工具的測試會處理影片內容，若測試過程外連等於資料外送。
+# Tests requiring network access carry this marker; they are skipped by
+# default so the normal run stays offline under --disable-socket.
+markers = [
+    "integration: needs network access (set YT_INTEGRATION=1)",
+]
 addopts = "--disable-socket --allow-hosts=127.0.0.1,localhost,::1,192.168.88.3"
