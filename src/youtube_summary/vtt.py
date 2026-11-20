@@ -244,6 +244,13 @@ def parse_vtt(text: str) -> list[dict]:
     return _merge_duplicate_rows(cues)
 
 
+# Manual subtitles are preferred in the languages this tool targets; English
+# falls back last because it needs no conversion. Automatic captions are the
+# opposite: an English track is the most faithful, translated tracks least.
+_PREFERRED_MANUAL_LANGS = ("zh-TW", "zh-Hant", "zh-Hans", "zh", "en")
+_PREFERRED_AUTO_LANGS = ("en", "zh-TW", "zh-Hant", "zh-Hans", "zh")
+
+
 def pick_source(meta: dict, prefer: str = "auto") -> dict:
     """Select the best video source kind from available metadata.
 
@@ -288,8 +295,7 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
 
     # Priority 1: subtitles has target language → manual
     if subtitle_langs:
-        preferred_order = ["zh-TW", "zh-Hant", "zh-Hans", "zh", "en"]
-        for lang in preferred_order:
+        for lang in _PREFERRED_MANUAL_LANGS:
             if lang in subtitle_langs:
                 return {
                     "kind": "manual",
@@ -299,8 +305,7 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
 
     # Priority 2: automatic_captions has entry → auto
     if auto_langs:
-        preferred_order = ["en", "zh-TW", "zh-Hant", "zh-Hans", "zh"]
-        for lang in preferred_order:
+        for lang in _PREFERRED_AUTO_LANGS:
             if lang in auto_langs:
                 return {
                     "kind": "auto",
@@ -354,7 +359,4 @@ def to_taiwan(text: str, source_lang: str) -> str:
     if source_lang in ("zh-TW", "zh-Hant"):
         return text
 
-    try:
-        return _to_taiwan_opencc(text)
-    except RuntimeError:
-        raise
+    return _to_taiwan_opencc(text)
