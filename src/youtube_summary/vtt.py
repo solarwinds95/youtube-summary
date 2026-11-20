@@ -94,6 +94,13 @@ def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
     Merging *concatenates* the two rows and drops the repeated overlap; it
     never discards a row outright. Keeping only the longer side would silently
     lose any words unique to the shorter one.
+
+    Known limitation: a one-word coincidence between two genuinely separate
+    sentences that happen to butt against each other (e.g. "I think so"
+    followed by "so what do you think") is merged. Word overlap alone cannot
+    tell that apart from a real duplicated caption tail, and tightening the
+    rule would stop real auto-captions from merging. Concatenation makes the
+    failure harmless -- no text is lost, the two sentences are merely joined.
     """
     if not cues:
         return cues

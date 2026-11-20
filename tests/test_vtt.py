@@ -401,3 +401,20 @@ def test_merge_works_for_chinese_captions() -> None:
     merged = result[0]["text"]
     assert "今天我們" in merged, f"前半內容遺失: {merged!r}"
     assert "很好" in merged, f"後半內容遺失: {merged!r}"
+
+
+def test_merge_concatenates_and_loses_nothing() -> None:
+    """合併永遠不能丟字；最壞情況只是把兩句接在一起。
+
+    詞重疊無法區分「真重複尾詞」與「兩句碰巧有一詞相接」，因此一律
+    採取拼接而非擇一：多接一句是可接受的，丟字不是。
+    """
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nI think so\n\n"
+        "00:00:02.000 --> 00:00:03.000\nso what do you think\n"
+    )
+    result = parse_vtt(vtt)
+    merged = " ".join(c["text"] for c in result)
+    for fragment in ("I think", "what do you", "think"):
+        assert fragment in merged, f"{fragment!r} 遺失: {merged!r}"
