@@ -101,13 +101,20 @@ def test_localhost_hostname_is_compliant(
 def test_provider_with_local_command_and_no_base_url_is_compliant(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    config = _config([{"command": "yt-dlp"}])
+    """Compliant config with allowed output dir and absolute path command.
+
+    Per ticket: bare names like "yt-dlp" are NOT accepted; only absolute
+    paths that appear in ALLOWED_BINARIES are valid.
+    """
     out_dir = str(tmp_path / "tmp_test")
     os.makedirs(out_dir, exist_ok=True)
     monkeypatch.setattr(
         "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
     )
-    assert check_local_only(config, out_dir) == []
+    # Use absolute path from ALLOWED_BINARIES — bare "yt-dlp" is a violation
+    assert check_local_only(
+        _config([{"command": "/opt/homebrew/bin/yt-dlp"}]
+    ), out_dir) == []
 
 
 def test_command_does_not_bypass_baseurl_check(
@@ -119,7 +126,7 @@ def test_command_does_not_bypass_baseurl_check(
     如果這個測試不存在，未來有人把 command 豁免寫回去，
     測試不會警告。
 
-    注意：此測試驗證 command 型別並不豁免 baseUrl 檢查。
+    注意：此測試驗證 command 型態並不豁免 baseUrl 檢查。
     若將來實際新增「command 豁免」功能，須同時檢查本地白名單路徑。
     """
     config = _config([{
@@ -148,8 +155,8 @@ def test_command_type_errors_are_violations(
     )
     for bad in (True, 123, ["x"], {"a": 1}):
         v = check_local_only(_config([{"command": bad}]), out_dir)
-        # 只有 command 型別錯 → 应报「缺 baseUrl」
-        assert any("baseUrl" in x for x in v), f"command={bad!r} 应视为无效"
+        # 只有 command 型別錯 → 應報「缺 baseUrl」
+        assert any("baseUrl" in x for x in v), f"command={bad!r} 應視為無效"
 
 
 def test_command_and_local_baseurl_is_compliant(
@@ -281,7 +288,7 @@ def test_multiple_violations_are_all_reported(
     ]
 
 
-# New tests from ticket 01
+# New tests from ticket 01 - Blocking issues
 
 def test_real_default_whitelist_path_is_compliant() -> None:
     """预设白名单下的真实路径应该是合规。"""
@@ -481,3 +488,203 @@ def test_enforce_lists_all_violations_for_three_or_more() -> None:
     assert "output_dir is not a local directory" in message
     # 至少 4 條違規都要列出
     assert message.count("  - ") >= 4, f"只列了 {message.count('  - ')} 條"
+
+# --- Blocking 1: Fallback checking ---
+
+def test_fallback_non_local_is_violation(tmp_path, monkeypatch):
+    """Fallback to non-local endpoint should be violation."""
+    config = {
+        "providers": [{"baseUrl": "http://127.0.0.1:8000"}],
+        "model": {"primary": "local", "fallbacks": ["https://api.openai.com/v1"]}
+    }
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    violations = check_local_only(config, out_dir)
+    # Should detect the fallback as non-local
+    assert any("api.openai.com" in v for v in violations), \
+        f"Expected fallback violation, got {violations}"
+
+
+def test_fallback_local_is_compliant(tmp_path, monkeypatch):
+    """Fallback to local endpoint should be compliant."""
+    config = {
+        "providers": [{"baseUrl": "http://127.0.0.1:8000"}],
+        "model": {"primary": "local", "fallbacks": ["http://192.168.88.3:1234"]}
+    }
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    violations = check_local_only(config, out_dir)
+    assert violations == [], f"Expected no violations for local fallback, got {violations}"
+
+# --- Blocking 2: ALLOWED_HOSTS frozenset ---
+
+def test_allowed_hosts_is_frozenset():
+    """ALLOWED_HOSTS should be frozenset, not mutable set."""
+    import youtube_summary.local_guard as lg
+    assert isinstance(lg.ALLOWED_HOSTS, frozenset)
+
+
+def test_allowed_hosts_cannot_be_modified():
+    """Trying to add to ALLOWED_HOSTS should fail with TypeError."""
+    import youtube_summary.local_guard as lg
+    try:
+        lg.ALLOWED_HOSTS.add("evil.com")
+        assert False, "Should not be able to add to frozenset"
+    except AttributeError:
+        pass  # Expected - frozenset is immutable
+
+# --- Blocking 3: Command binary whitelist ---
+
+def test_command_in_allowed_binaries_is_compliant(tmp_path, monkeypatch):
+    """Command in ALLOWED_BINARIES should be compliant when no baseUrl."""
+    config = _config([{"command": "/opt/homebrew/bin/yt-dlp"}])
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    violations = check_local_only(config, out_dir)
+    # yt-dlp in whitelist should be OK when no baseUrl
+    # Currently may fail if yt-dlp not installed; skip if so
+    import shutil
+    if shutil.which("/opt/homebrew/bin/yt-dlp"):
+        assert violations == [], f"Expected no violations for whitelisted command, got {violations}"
+    else:
+        pytest.skip("yt-dlp not installed, skipping binary whitelist test")
+
+
+def test_command_not_in_allowed_binaries_is_violation(tmp_path, monkeypatch):
+    """Command not in ALLOWED_BINARIES should be violation when no baseUrl."""
+    config = _config([{"command": "curl"}])
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    violations = check_local_only(config, out_dir)
+    # curl not in whitelist should be violation
+    assert "provider[0] missing baseUrl and no local command" in violations, \
+        f"curl 不在白名單卻沒產生精確的違規訊息，got {violations}"
+
+
+def test_command_and_local_baseurl_still_compliant(tmp_path, monkeypatch):
+    """Having both command (in whitelist) and local baseUrl should still be compliant."""
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    # When baseUrl is present and local, command binary check shouldn't matter
+    v = check_local_only(
+        _config([{"command": "/opt/homebrew/bin/yt-dlp", "baseUrl": "http://192.168.88.3:1234"}]),
+        out_dir,
+    )
+    assert v == [], f"Expected no violations with local baseUrl, got {v}"
+
+
+def test_whitelisted_command_is_compliant(tmp_path, monkeypatch):
+    """Command in ALLOWED_BINARIES is compliant when no baseUrl is provided."""
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    v = check_local_only(
+        _config([{"command": "/opt/homebrew/bin/yt-dlp"}]
+    ), out_dir)
+    assert v == [], f"Expected no violations for whitelisted command, got {v}"
+
+
+def test_all_whitelisted_is_compliant(tmp_path, monkeypatch):
+    """All four ALLOWED_BINARIES are compliant when used as commands."""
+    out_dir = str(tmp_path / "tmp_test")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    import youtube_summary.local_guard as lg
+    binaries = list(lg.ALLOWED_BINARIES)
+    for binary in binaries:
+        v = check_local_only(_config([{"command": binary}]), out_dir)
+        assert v == [], f"Expected {binary!r} to be compliant, got {v}"
+
+
+# --- 殺手測試（工單 01 必須存在，函式名固定）-------------------------------
+
+def test_non_whitelisted_host_is_violation(tmp_path, monkeypatch):
+    """192.168.1.99 不在白名單 → 違規。"""
+    out_dir = str(tmp_path / "out")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    cfg = {"providers": [{"baseUrl": "http://192.168.1.99:8000"}]}
+    violations = check_local_only(cfg, out_dir)
+    assert any("192.168.1.99" in v for v in violations)
+
+
+def test_fallback_violation_in_second_position_is_caught(tmp_path, monkeypatch):
+    """兩項 fallback，違規在第二位 → 仍被抓到。
+
+    這條專門殺「迴圈只檢查第一項」的突變。
+    """
+    out_dir = str(tmp_path / "out")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    cfg = {
+        "providers": [{"baseUrl": "http://127.0.0.1:8000"}],
+        "model": {
+            "primary": "http://127.0.0.1:8000",
+            "fallbacks": [
+                "http://192.168.88.3:1234",      # 第一項合規
+                "https://api.openai.com/v1",     # 第二項違規
+            ],
+        },
+    }
+    violations = check_local_only(cfg, out_dir)
+    assert any("api.openai.com" in v for v in violations), \
+        f"第二位的違規 fallback 沒被抓到：{violations}"
+
+
+def test_existing_dir_inside_whitelist_is_compliant(tmp_path, monkeypatch):
+    """正向基線：output_dir 存在、是目錄、在白名單內 → []。
+
+    防 _output_dir_is_allowed 回歸為全拒。
+    """
+    out_dir = str(tmp_path / "allowed")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    cfg = {"providers": [{"baseUrl": "http://127.0.0.1:8000"}]}
+    assert check_local_only(cfg, out_dir) == []
+
+
+def test_unresolved_model_id_in_fallbacks_is_violation(tmp_path, monkeypatch):
+    """fallbacks 裡放未解析的模型 ID → 違規（scheme ∉ {http,https}）。
+
+    這條防「解析失敗就丟掉該條目」的實作。
+    """
+    out_dir = str(tmp_path / "out")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(
+        "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (out_dir,)
+    )
+    cfg = {
+        "providers": [{"baseUrl": "http://127.0.0.1:8000"}],
+        "model": {
+            "primary": "http://127.0.0.1:8000",
+            "fallbacks": ["ultra-local/gemma-4-26b-a4b-it-qat"],  # 未解析的模型 ID
+        },
+    }
+    violations = check_local_only(cfg, out_dir)
+    assert len(violations) > 0, \
+        "未解析的模型 ID 被默默丟掉了，這是資料外送漏洞"

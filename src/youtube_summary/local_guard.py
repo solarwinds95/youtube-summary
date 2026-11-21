@@ -19,10 +19,20 @@ __all__ = ["check_local_only", "enforce_local_only"]
 #
 # 不能只靠 loopback 判斷：本機 127.0.0.1 的 1234/8090 是關閉的，
 # 真正的推論服務只在 192.168.88.3 上。
-ALLOWED_HOSTS = {"127.0.0.1", "localhost", "::1", "192.168.88.3"}
+# 權限不可變更：改為 frozenset 防止外部模組意外/惡意修改白名單。
+ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "192.168.88.3"})
 
 # 輸出目錄白名單：僅允許寫入這些根目錄下的子路徑。
 ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_workspace",)
+
+# 二進位執行檔白名單：command 必須等於其中一項絕對路徑（不是目錄前綴）。
+# 只有在 provider 無 baseUrl 時檢查；有 baseUrl 則忽略 command 二進位檢查。
+ALLOWED_BINARIES = frozenset({
+    "/opt/homebrew/bin/yt-dlp",
+    "/opt/homebrew/bin/ffmpeg",
+    "/opt/homebrew/bin/mlx-whisper-cli",
+    "/usr/bin/say",
+})
 
 _LOCAL_SCHEMES = ("http", "https")
 
@@ -41,13 +51,11 @@ def _normalize_netloc(netloc: str) -> str:
     # If already bracketed or has no colon, pass through
     if netloc.startswith("[") or ":" not in netloc:
         return netloc
-    # Triple-colon or other edge cases: try conservative parsing
-    # Count colons to detect obvious malformed cases
-    colon_count = netloc.count(":")
-    # If more than 3 colons or starts/ends with colon in odd ways, pass through
-    if colon_count > 3:
+    # 超過 3 個冒號 → 可能是含多段壓縮的 IPv6（如 ::ffff:1.2.3.4），
+    # 無法可靠判斷哪一段是 port，原樣放行讓 urlparse 自行解析。
+    if netloc.count(":") > 3:
         return netloc
-    head, sep, tail = netloc.rpartition(":")
+    head, _sep, tail = netloc.rpartition(":")
     if tail.isdigit():
         host, port = head, ":" + tail
     else:
@@ -102,6 +110,22 @@ def _output_dir_is_allowed(output_dir: str) -> bool:
     return False
 
 
+def _check_fallbacks(config: dict, violations: list[str]) -> None:
+    """檢查 model.level fallbacks 是否為本地端點。
+
+    Config 格式範例:
+    {"providers": [...], "model": {"primary": "local", "fallbacks": ["https://api.openai.com/v1"]}}
+
+    fallbacks 會被視為額外的 endpoint，必須通過 _endpoint_is_local 檢查。
+    """
+    fallbacks = config.get("model", {}).get("fallbacks", [])
+    for fb_index, fallback_url in enumerate(fallbacks):
+        if not isinstance(fallback_url, str) or not fallback_url:
+            violations.append(f"model[{fb_index}] fallback must be a valid URL")
+        elif not _endpoint_is_local(fallback_url):
+            violations.append(f"non-local fallback endpoint: {fallback_url}")
+
+
 def check_local_only(config: dict, output_dir: str) -> list[str]:
     """Return violation messages; an empty list means compliant.
 
@@ -110,11 +134,11 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
         endpoints. This does not mean the configuration is complete: when there
         are no providers, "which endpoint should be used" is the caller's
         responsibility, not local_guard's.
-      * `command` 欄位僅用於判斷是否為「本地命令」（非空字串），
-        僅驗證 command 為非空字串，**不驗證命令本身是否為本地執行檔**。
-        例如 ``command="curl https://api.openai.com"`` 會被視為合規，
-        因為我們只檢查 baseUrl 是否為本地端點，而非 command 本身。
-        此為刻意的小範圍實作，更嚴格的命令白名單檢查屬於後續 ticket。
+      * `command` 欄位必須通過二進位白名單檢查（絕對路徑必須等於白名單項目）。
+        有 baseUrl 時，command 二進位檢查會被跳過（baseUrl 會被單獨檢查）。
+      * 模型級 `fallbacks` 欄位會被檢查作為額外端點：
+        - 當 primary 在本地時，fallbacks 必須也為本地端點。
+        - fallbacks 列舉於 model.primary 之下，格式為 url 清單。
       * output_dir 必須為存在的 local directory 且在 ALLOWED_OUTPUT_DIRS white list 中。
 
     Violation messages format:
@@ -131,6 +155,9 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
         violations.append("config must be an object")
         return violations
 
+    # Check model-level fallbacks first
+    _check_fallbacks(config, violations)
+
     providers = config.get("providers", [])
     if not isinstance(providers, list):
         violations.append("providers must be a list")
@@ -140,7 +167,13 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
                 violations.append(f"provider[{index}] must be an object")
                 continue
             command = provider.get("command")
-            has_valid_command = isinstance(command, str) and command.strip()
+            # Resolve command to absolute path for binary whitelist check
+            # Per ticket: command.strip() must EQUAL an ALLOWED_BINARIES item.
+            # No shutil.which, no PATH parsing, no bare names accepted.
+            if isinstance(command, str) and command.strip():
+                has_valid_command = command.strip() in ALLOWED_BINARIES
+            else:
+                has_valid_command = False
 
             base_url = provider.get("baseUrl")
             if base_url is not None:
