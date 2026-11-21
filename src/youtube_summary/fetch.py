@@ -8,7 +8,17 @@ import tempfile
 import subprocess
 import sys
 import time
+from urllib.parse import urlparse
 from pathlib import Path
+ALLOWED_URL_HOSTS = frozenset({
+    "youtube.com",
+    "www.youtube.com",
+    "m.youtube.com",
+    "music.youtube.com",
+    "youtu.be",
+    "www.youtu.be",
+})
+
 
 # ── tool check ──────────────────────────────────────────────
 
@@ -40,26 +50,40 @@ class FetchError(Exception):
 
 # ── stderr → kind ────────────────────────────────────────────
 
-def _classify_error(stderr: str) -> str:
-    """Map yt-dlp stderr keywords to FetchError kind."""
-    s = stderr.lower()
-    if "sign in to confirm your age" in s:
+
+
+def _check_url_hostname(url: str) -> bool:
+    """URL hostname must be in ALLOWED_URL_HOSTS (exact match)."""
+    try:
+        parsed = urlparse(str(url))
+    except ValueError:
+        return False
+    if parsed.scheme not in ("http", "https"):
+        return False
+    hostname = parsed.hostname
+    if hostname is None:
+        return False
+    return hostname in ALLOWED_URL_HOSTS
+
+def _classify_error(stdout: str, stderr: str = "") -> str:
+    """Map yt-dlp output keywords to FetchError kind."""
+    combined = (stdout + "\n" + stderr).lower()
+    # must check max-filesize BEFORE "no audio" (stdout contains "audio")
+    if "file is larger than max-filesize" in combined:
+        return "too_large"
+    if "sign in to confirm your age" in combined:
         return "age_restricted"
-    if "not available in your country" in s or "unavailable in your country" in s or "geo_blocked" in s:
+    if any(m in combined for m in ("not available in your country", "unavailable in your country", "geo_blocked")):
         return "geo_blocked"
-    # no audio stream present
-    if "unavailable" in s and ("audio" in s or "no audio" in s):
+    if any(m in combined for m in ("requested format is not available", "no audio")):
         return "no_audio"
-    # Rate limiting and bot checks are transient external conditions, not
-    # "this video is broken"; callers should back off rather than give up.
-    if "429" in s or "too many requests" in s:
+    if any(m in combined for m in ("429", "too many requests")):
         return "rate_limited"
-    if "not a bot" in s or "confirm you" in s:
+    if any(m in combined for m in ("not a bot", "confirm you")):
         return "bot_check"
-    # yt-dlp refuses over-long videos with the configured limit.
-    if "longer than" in s or "maximum duration" in s or "video is too long" in s:
+    if any(m in combined for m in ("longer than", "maximum duration", "video is too long")):
         return "too_long"
-    if "unable to download" in s or ("timeout" in s and "connection" in s):
+    if "unable to download" in combined or ("timeout" in combined and "connection" in combined):
         return "network"
     return "unknown"
 
@@ -74,7 +98,7 @@ def fetch_meta(url: str) -> dict:
         err_kind="metadata",
     )
     if result.returncode != 0:
-        kind = _classify_error(result.stderr)
+        kind = _classify_error(result.stdout, result.stderr)
         raise FetchError(kind, result.stderr.strip() or "yt-dlp command failed")
     try:
         data = json.loads(result.stdout)
@@ -128,15 +152,27 @@ def _run_ytdlp(args: list[str], *, err_kind: str = "unknown") -> subprocess.Comp
         ) from exc
 
 
-def _reported_path(stdout: str) -> Path | None:
-    """Return the file path yt-dlp printed via --print after_move:filepath."""
+def _reported_path(stdout: str, job_dir: str | Path) -> Path | None:
+    """Return the file path yt-dlp printed via --print after_move:filepath.
+
+    The path must resolve inside job_dir; anything else is rejected.
+    job_dir is mandatory because a missing boundary is a path-escape hole.
+    """
+    real_job = Path(job_dir).resolve()
     for line in reversed(stdout.splitlines()):
         candidate = line.strip()
         if not candidate:
             continue
         path = Path(candidate)
-        if path.exists():
-            return path
+        # Both sides resolved: on macOS /tmp is a symlink to /private/tmp.
+        try:
+            resolved = path.resolve()
+            resolved.relative_to(real_job)
+        except ValueError:
+            continue
+        if not resolved.exists():
+            continue
+        return resolved
     return None
 
 
@@ -194,7 +230,7 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
         if result.returncode != 0:
             if _means_no_subtitles(result.stderr.lower()):
                 return None
-            kind = _classify_error(result.stderr)
+            kind = _classify_error("", result.stderr)
             raise FetchError(kind, result.stderr.strip() or "yt-dlp subtitle fetch failed")
 
         produced = sorted(job_dir.glob("*.vtt"))
@@ -226,22 +262,22 @@ def fetch_audio(url: str, outdir: Path) -> Path:
         "-x",
         "--audio-format", "wav",
         "-f", "bestaudio",
+        "--max-filesize", "500M",
         "--no-warnings",
         "-o", str(outdir / "%(id)s.%(ext)s"),
         "--print", "after_move:filepath",
         url,
     ]
     result = _run_ytdlp(args, err_kind="audio")
-    if result.returncode != 0:
-        kind = _classify_error(result.stderr)
-        raise FetchError(kind, result.stderr.strip() or "yt-dlp audio fetch failed")
+    # max-filesize can return rc=0 but fail in stdout
+    if result.returncode != 0 or "file is larger than max-filesize" in result.stdout.lower():
+        kind = _classify_error(result.stdout, result.stderr)
+        raise FetchError(kind, result.stderr.strip() or result.stdout.strip() or "yt-dlp audio fetch failed")
 
-    downloaded = _reported_path(result.stdout)
+    downloaded = _reported_path(result.stdout, outdir)
     if downloaded is None:
         raise FetchError("no_audio", "yt-dlp did not report an audio file")
 
-    # Re-encode to a NEW file; using the input as the ffmpeg output would
-    # either fail or corrupt it partway through.
     target = downloaded.with_name(downloaded.stem + "_16k.wav")
     try:
         ff = subprocess.run(
@@ -254,10 +290,14 @@ def fetch_audio(url: str, outdir: Path) -> Path:
         )
     except subprocess.TimeoutExpired as exc:
         raise FetchError("unknown", "ffmpeg timed out during re-encode") from exc
+
     if ff.returncode != 0:
-        # A conversion failure is not the same as "this video has no audio
-        # stream", which is what no_audio means elsewhere.
         raise FetchError("unknown", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
+
+    if not target.exists() or target.stat().st_size == 0:
+        raise FetchError("unknown", f"ffmpeg output empty: {target}")
+
+    downloaded.unlink(missing_ok=True)
     return target
 
 
@@ -265,20 +305,26 @@ def fetch_video(url: str, outdir: Path, max_height: int = 480) -> Path:
     """Low-resolution mp4, used only for frame extraction."""
     _check_tools()
     outdir.mkdir(parents=True, exist_ok=True)
+    # Low-res mp4 format chain
+    format_chain = [
+        f"best[height<={max_height}][ext=mp4]",
+        "best[ext=mp4]",
+    ]
     args = [
         "yt-dlp",
-        "-f", f"best[height<={max_height}]",
+        "-f", "/".join(format_chain),
+        "--max-filesize", "200M",
         "--no-warnings",
         "-o", str(outdir / "%(id)s.%(ext)s"),
         "--print", "after_move:filepath",
         url,
     ]
     result = _run_ytdlp(args, err_kind="video")
-    if result.returncode != 0:
-        kind = _classify_error(result.stderr)
-        raise FetchError(kind, result.stderr.strip() or "yt-dlp video fetch failed")
+    if result.returncode != 0 or "file is larger than max-filesize" in result.stdout.lower():
+        kind = _classify_error(result.stdout, result.stderr)
+        raise FetchError(kind, result.stderr.strip() or result.stdout.strip() or "yt-dlp video fetch failed")
 
-    downloaded = _reported_path(result.stdout)
+    downloaded = _reported_path(result.stdout, outdir)
     if downloaded is None:
         raise FetchError("unknown", "yt-dlp did not report a video file")
     return downloaded
