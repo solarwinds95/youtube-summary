@@ -44,27 +44,24 @@ def test_parse_vtt_position_mark_ignored(tmp_path) -> None:
 
 
 def test_parse_vtt_note_block_ignored(tmp_path) -> None:
-    """NOTE 區塊不出現在結果裡。"""
-    text = _read_fixture("auto_en.vtt")
-    result = parse_vtt(text)
-    note_phrases = [c["text"] for c in result if "comment" in c["text"].lower() or "block" in c["text"].lower()]
-    assert len(note_phrases) == 0, f"NOTE 區塊未被過濾: {note_phrases}"
-
+    """真 NOTE 區塊要被丟棄；用 note_blocks.vtt fixture 做精確斷言。"""
+    r = parse_vtt(_read_fixture("note_blocks.vtt"))
+    assert len(r) == 2, f"got {len(r)} cues: {[c['text'] for c in r]}"
+    assert [c["text"] for c in r] == ["第一句", "第二句"]
 
 def test_parse_vtt_c_brackets_removed(tmp_path) -> None:
-    """<c> 標籤被清除，結果文字中無 < 字元。"""
-    text = _read_fixture("auto_en.vtt")
-    result = parse_vtt(text)
-    for cue in result:
-        assert "<" not in cue["text"], f"<c> 未被清除: {cue['text']!r}"
+    """<c> 標籤被清除，但內容保留。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n<c>hello</c> world\n")
+    assert r[0]["text"] == "hello world", repr(r[0]["text"])
+    assert "<" not in r[0]["text"]
 
 
 def test_parse_vtt_time_stamp_removed(tmp_path) -> None:
-    """時間戳記 <00:00:12.616> 被清除。"""
-    text = _read_fixture("auto_en.vtt")
-    result = parse_vtt(text)
-    for cue in result:
-        assert "<" not in cue["text"], f"<00:...> 時間戳記未被清除: {cue['text']!r}"
+    """<00:00:01.200> 時間戳記被清除，且相鄰詞不被黏住。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nword<00:00:01.200>next\n")
+    assert r[0]["text"] == "word next", repr(r[0]["text"])
 
 
 def test_parse_vtt_duplicate_row_merged(tmp_path) -> None:
@@ -424,3 +421,305 @@ def test_merge_concatenates_and_loses_nothing() -> None:
     merged = " ".join(c["text"] for c in result)
     for fragment in ("I think", "what do you", "think"):
         assert fragment in merged, f"{fragment!r} 遺失: {merged!r}"
+
+
+def test_note_that_is_body_not_comment():
+    """NOTE 開頭的正文（跟在時間軸後）必須保留。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nNOTE that this matters\n")
+    assert len(r) == 1, f"got {len(r)} cues"
+    assert "NOTE that this matters" in r[0]["text"]
+
+
+def test_note_block_still_dropped():
+    """真正的 NOTE 區塊（無時間軸）要丟掉。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\nNOTE\n這是註解\n\n00:00:01.000 --> 00:00:02.000\n正文\n")
+    assert len(r) == 1, f"got {len(r)} cues"
+    assert r[0]["text"] == "正文"
+
+
+def test_translator_credit_dropped():
+    """cue 0 的譯者署名要濾掉。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n譯者: 若晨 莊\n\n00:00:02.000 --> 00:00:03.000\n正文\n")
+    assert len(r) == 1, f"got {len(r)} cues: {[c['text'] for c in r]}"
+    assert r[0]["text"] == "正文"
+
+
+def test_translator_text_in_body_kept():
+    """含署名的正文要保留。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n譯者說這部片很好看\n")
+    assert len(r) == 1
+    assert r[0]["text"] == "譯者說這部片很好看"
+
+
+def test_three_consecutive_cues_merge():
+    """3 個連續 cue 不能 TypeError（合併與否看詞重疊，見工單）。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nabc\n\n00:00:02.000 --> 00:00:03.000\nbcd\n\n00:00:03.000 --> 00:00:04.000\ncde\n")
+    # 這裡只驗不拋 TypeError，不驗合併數量
+    assert isinstance(r, list), f"got {type(r)}"
+    assert len(r) >= 1, f"got {len(r)} cues"
+
+
+def test_note_dropped_only_outside_cue():
+    """NOTE 在 cue 外（pending is None）才當註解；在 cue 內是正文。"""
+    from youtube_summary.vtt import parse_vtt
+
+    # cue 外：註解區塊
+    r1 = parse_vtt("WEBVTT\n\nNOTE\n註解內容\n\n00:00:01.000 --> 00:00:02.000\n正文A\n")
+    assert len(r1) == 1, f"真 NOTE 應丟棄，got {len(r1)}"
+    assert r1[0]["text"] == "正文A"
+
+    # cue 內：正文
+    r2 = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nNOTE 這是正文\n")
+    assert len(r2) == 1, f"cue 內的 NOTE 應保留，got {len(r2)}"
+    assert "NOTE" in r2[0]["text"]
+
+
+def test_credit_position_limit():
+    """署名只檢查前兩個 cue；第三個之後即使像署名也保留。"""
+    from youtube_summary.vtt import parse_vtt
+
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\n正文一\n\n"
+        "00:00:02.000 --> 00:00:03.000\n正文二\n\n"
+        "00:00:03.000 --> 00:00:04.000\n譯者: 若晨 莊\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 3, f"第三個 cue 的署名應保留，got {len(r)}"
+    assert r[2]["text"] == "譯者: 若晨 莊"
+
+
+def test_credit_punct_means_body():
+    """署名格式但含中文標點 → 視為正文保留。"""
+    from youtube_summary.vtt import parse_vtt
+
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n字幕: 顯示異常，請重新整理\n")
+    assert len(r) == 1, f"含標點應保留，got {len(r)}"
+    assert "顯示異常" in r[0]["text"]
+
+
+def test_multiline_credit_is_body():
+    """多行 cue（署名 + 正文）必須整段保留，不可只濾署名行。"""
+    from youtube_summary.vtt import parse_vtt
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n譯者: 若晨 莊\n本片探討生態\n"
+    r = parse_vtt(vtt)
+    assert len(r) == 1, f"多行 cue 不可濾掉，got {len(r)}"
+    assert "本片探討生態" in r[0]["text"]
+
+
+def test_merge_requires_word_overlap():
+    """合併需要完整詞重疊，不是任意字元重疊。"""
+    from youtube_summary.vtt import parse_vtt
+    # abc/bcd 只重疊 2 字元，英文無空白 → 不算詞重疊 → 不合併
+    vtt = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nabc\n\n00:00:02.000 --> 00:00:03.000\nbcd\n"
+    r = parse_vtt(vtt)
+    assert len(r) == 2, f"無詞重疊不應合併，got {len(r)} cue"
+
+
+def test_merge_needs_two_words_when_gap_exists():
+    """重疊只有 1 個詞時，時間必須相接才合併；有 gap 就不合併。"""
+    from youtube_summary.vtt import parse_vtt
+
+    # 重疊 1 詞（really），但時間有 gap → 不合併
+    vtt_gap = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nthey have really\n\n"
+        "00:00:05.000 --> 00:00:06.000\nreally long trunks\n"
+    )
+    r = parse_vtt(vtt_gap)
+    assert len(r) == 2, f"有 gap 且只重疊 1 詞，不應合併，got {len(r)}"
+
+    # 重疊 1 詞（really），時間相接 → 合併
+    vtt_contig = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nthey have really\n\n"
+        "00:00:02.000 --> 00:00:03.000\nreally long trunks\n"
+    )
+    r2 = parse_vtt(vtt_contig)
+    assert len(r2) == 1, f"相接且重疊 1 詞，應合併，got {len(r2)}"
+
+
+def test_merge_needs_two_words_overlap():
+    """兩詞重疊時，即使有小 gap 也合併。"""
+    from youtube_summary.vtt import parse_vtt
+
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nthe cool thing they have really long\n\n"
+        "00:00:02.500 --> 00:00:03.000\nreally long trunks here\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 1, f"兩詞重疊（really long）應合併，got {len(r)}"
+
+
+def test_one_word_overlap_needs_strict_gap():
+    """重疊 1 詞時，gap 必須 < 0.1 秒才合併。"""
+    from youtube_summary.vtt import parse_vtt
+
+    # gap = 0.3（在 0.1~0.5 之間）→ 不合併
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nthey have really\n\n"
+        "00:00:02.300 --> 00:00:03.000\nreally long trunks\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 2, f"單詞重疊 + gap 0.3 應不合併，got {len(r)}"
+
+
+def test_one_word_overlap_with_tiny_gap_merges():
+    """重疊 1 詞 + gap < 0.1 → 合併。"""
+    from youtube_summary.vtt import parse_vtt
+
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nthey have really\n\n"
+        "00:00:02.050 --> 00:00:03.000\nreally long trunks\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 1, f"單詞重疊 + gap 0.05 應合併，got {len(r)}"
+
+
+def test_two_word_overlap_allows_wider_gap():
+    """重疊 2 詞時，gap 到 0.5 仍合併。"""
+    from youtube_summary.vtt import parse_vtt
+
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\nthey have really long\n\n"
+        "00:00:02.500 --> 00:00:03.000\nreally long trunks\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 1, f"兩詞重疊 + gap 0.5 應合併，got {len(r)}"
+
+
+def test_cjk_single_char_overlap_not_merged():
+    """中文單字重疊不合併（工單 280 行）。"""
+    from youtube_summary.vtt import parse_vtt
+
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\n我很好\n\n"
+        "00:00:02.000 --> 00:00:03.000\n好吃\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 2, f"中文單字重疊應不合併，got {len(r)}: {[c['text'] for c in r]}"
+
+
+def test_cjk_two_char_overlap_merges():
+    """中文兩字重疊要合併（工單要求）。"""
+    from youtube_summary.vtt import parse_vtt
+
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:01.000 --> 00:00:02.000\n我們去公園散步\n\n"
+        "00:00:02.000 --> 00:00:03.000\n散步很好玩\n"
+    )
+    r = parse_vtt(vtt)
+    assert len(r) == 1, f"中文兩字重疊應合併，got {len(r)}"
+    assert "散步" in r[0]["text"]
+
+
+def test_four_digit_millis_raises():
+    """毫秒 4 位數要抛 ValueError（工單 210 行）。"""
+    import pytest as _pytest
+
+    from youtube_summary.vtt import parse_vtt
+
+    with _pytest.raises(ValueError):
+        parse_vtt("WEBVTT\n\n00:00:01.0000 --> 00:00:02.000\nx\n")
+
+
+def test_tag_removal_does_not_add_space_between_cjk():
+    """清除標籤後不可在中文之間插入空格。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n中文<00:00:01.000>字幕\n")
+    assert r[0]["text"] == "中文字幕", repr(r[0]["text"])
+
+
+def test_tag_removal_keeps_english_words_separated():
+    """清除標籤後英文詞之間要有空格。"""
+    from youtube_summary.vtt import parse_vtt
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:12.616 --> 00:00:15.000\n"
+        "<00:00:12.616><c>And</c><00:00:12.800><c>that's</c><00:00:13.000><c>cool</c>\n"
+    )
+    assert parse_vtt(vtt)[0]["text"] == "And that's cool"
+
+
+
+def test_math_expression_preserved():
+    """工單突變 #9 殺手：數學式不能被當 HTML 清掉。"""
+    from youtube_summary.vtt import parse_vtt
+    r = parse_vtt("WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nif a < b > c then\n")
+    assert r[0]["text"] == "if a < b > c then", repr(r[0]["text"])
+
+
+def test_long_colon_text_is_body():
+    """工單突變 #13 殺手：冒號後超過 20 字不是署名。"""
+    from youtube_summary.vtt import parse_vtt
+    long_tail = "這是一段很長的說明文字超過二十個字所以不是署名"
+    r = parse_vtt(f"WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n譯者: {long_tail}\n")
+    assert len(r) == 1, f"長文不該被當署名刪掉，got {len(r)}"
+    assert long_tail in r[0]["text"]
+
+
+def test_out_of_order_cues_sorted():
+    """工單突變 #29 殺手：亂序輸入必須依 start 遞增排序。"""
+    from youtube_summary.vtt import parse_vtt
+    vtt = (
+        "WEBVTT\n\n"
+        "00:00:03.000 --> 00:00:04.000\n第三句\n\n"
+        "00:00:01.000 --> 00:00:02.000\n第一句\n\n"
+        "00:00:02.000 --> 00:00:03.000\n第二句\n"
+    )
+    r = parse_vtt(vtt)
+    assert [c["text"] for c in r] == ["第一句", "第二句", "第三句"], [c["text"] for c in r]
+
+
+def test_pick_source_subtitles_list_of_str():
+    """subtitles 是 list[str] 型時要回 manual（工單要求兩種形狀都支援）。"""
+    from youtube_summary.vtt import pick_source
+    r = pick_source({"subtitles": ["zh-TW"]})
+    assert r["kind"] == "manual", r
+    assert r["lang"] == "zh-TW", r
+
+
+def test_pick_source_string_entry_with_ext_substring_no_crash():
+    """subtitles 是 list[str] 且字串含 'ext' 子字串時不能抛 TypeError。"""
+    from youtube_summary.vtt import pick_source
+    r = pick_source({"subtitles": ["text-ext"]})
+    assert "kind" in r, r
+    # 'text-ext' 不是合法語言代碼，走 fallback
+    assert r["kind"] == "whisper", r
+
+
+def test_pick_source_manual_any_lang_beats_auto():
+    """任何人工作者字幕都比自動字幕優先（工單原則：有 subtitles 就用 manual）。"""
+    from youtube_summary.vtt import pick_source
+    r = pick_source({"subtitles": ["en"], "automatic_captions": ["zh-TW"]})
+    assert r["kind"] == "manual", r
+
+def test_pick_source_auto_only_still_returns_auto():
+    """只有自動字幕時要回 auto（回歸測試：seam 2 曾弄壞這條）。"""
+    from youtube_summary.vtt import pick_source
+    r = pick_source({"automatic_captions": ["zh-TW"]})
+    assert r["kind"] == "auto", r
+    assert r["lang"] == "zh-TW", r
+
+
+def test_opencc_missing_raises_runtime_error(monkeypatch):
+    """opencc 不存在時要抛 RuntimeError（工單第 288 行）。"""
+    import pytest as _pytest
+    import youtube_summary.vtt as vtt
+
+    monkeypatch.setattr(
+        vtt, "_OPENCC_ARGS", ("/nonexistent/opencc", "-c", "s2twp.json")
+    )
+    with _pytest.raises(RuntimeError):
+        vtt.to_taiwan("项目", "zh-CN")

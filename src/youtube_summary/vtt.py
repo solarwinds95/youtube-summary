@@ -19,20 +19,40 @@ def _parse_time_standard(time_str: str) -> float:
         parts = time_str.split(":")
         if len(parts) == 3:  # HH:MM:SS.mmm
             h, m, s = parts
+            sec_match = _SEC_MILLI_RE.fullmatch(s)
+            if sec_match is None:
+                raise ValueError(f"milliseconds must be exactly 3 digits: {time_str!r}")
             # Hours are unbounded: a caption track can describe a very long
             # recording, so only minutes and seconds have a hard ceiling.
-            if int(m) > 59 or float(s) >= 60:
+            if int(m) > 59:
+                raise ValueError(f"time out of range: {time_str!r}")
+            if int(sec_match.group(1)) >= 60:
                 raise ValueError(f"time out of range: {time_str!r}")
             return int(h) * 3600 + int(m) * 60 + float(s)
         elif len(parts) == 2:  # MM:SS.mmm
             m, s = parts
-            if int(m) > 59 or float(s) >= 60:
+            sec_match = _SEC_MILLI_RE.fullmatch(s)
+            if sec_match is None:
+                raise ValueError(f"milliseconds must be exactly 3 digits: {time_str!r}")
+            if int(m) > 59:
+                raise ValueError(f"time out of range: {time_str!r}")
+            if int(sec_match.group(1)) >= 60:
                 raise ValueError(f"time out of range: {time_str!r}")
             return int(m) * 60 + float(s)
     raise ValueError(f"Cannot parse time: {time_str!r}")
 
 
 _TIMING_LINE_RE = re.compile(r"^\s*(\S+)\s*-->\s*(\S*)")
+_SEC_MILLI_RE = re.compile(r"^(\d{1,2})(?:\.(\d{3}))?$")
+
+# ── 譯者/字幕組署名過濾 ────────────────────────────────────────────────
+
+CREDIT_PATTERNS = [
+    re.compile(r"^譯者\s*[:：]\s*(?P<tail>\S[^\n]{0,19})$"),
+    re.compile(r"^字幕\s*[:：]\s*(?P<tail>\S[^\n]{0,19})$"),
+    re.compile(r"^(Translator|Subtitles?|Captions?)\s*[:：]\s*(?P<tail>\S[^\n]{0,19})$"),
+]
+PUNCT = set("，。！？；：")
 
 
 def _parse_timing_line(line: str):
@@ -62,16 +82,22 @@ def _strip_html_and_time_markers(text: str) -> str:
     literal math such as "a < b > c"; removing everything between
     brackets would destroy the text.
     """
-    # Auto-caption timestamp tags: <HH:MM:SS.mmm> or <MM:SS.mmm>
-    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "", text)
+    # 先用佔位符標記「被移除的標籤位置」，區分「原有空格」與「標籤造成的間隙」
+    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "\x00", text)
     # Known VTT inline markup tags only
-    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "", text)
-    return text
+    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "\x00", text)
+    # 佔位符兩側都是 ASCII 詞字元 → 換成空格；否則直接刪除（中文不需要空格）
+    text = re.sub(r"(?<=[a-zA-Z0-9_',.?!/-])\x00+(?=[a-zA-Z0-9_',.?!/-])", " ", text)
+    text = text.replace("\x00", "")
+    # 連續空白壓成一個
+    text = re.sub(r"[ \t]+", " ", text)
+    return text.strip()
 
 
 
 # Auto-caption rows further apart than this are never the same sentence.
-_MERGE_MAX_GAP = 0.5
+_MERGE_MAX_GAP = 0.5          # 多詞重疊容忍的 gap
+_MERGE_STRICT_GAP = 0.1       # 單詞重疊容忍的 gap（更嚴）
 
 
 def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
@@ -112,16 +138,25 @@ def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
         curr_words = _words(cue["text"])
 
         gap = cue["start"] - prev["end"]
-        adjacent = -_MERGE_MAX_GAP <= gap <= _MERGE_MAX_GAP
 
         overlap = _tail_head_overlap(prev_words, curr_words)
-        # Adjacent auto-caption rows normally share their boundary word, but a
-        # row can also repeat several whole words. Require two shared words
-        # unless the timing is exactly contiguous.
-        contiguous = abs(gap) <= _MERGE_MAX_GAP
-        repeats = overlap >= 2 or (overlap == 1 and contiguous)
 
-        if not (adjacent and repeats):
+        # 中文單字重疊證據不足：自動字幕的重複尾不會只重複一個漢字
+        if overlap == 1 and _is_single_cjk(prev_words[-1]):
+            overlap = 0
+
+        # 合併條件：
+        #   重疊 >= 2 詞  -> gap 容許較寬（_MERGE_MAX_GAP）
+        #   重疊 == 1 詞  -> gap 必須很近（_MERGE_STRICT_GAP）
+        #   重疊 == 0    -> 不合併
+        if overlap >= 2:
+            repeats = abs(gap) <= _MERGE_MAX_GAP
+        elif overlap == 1:
+            repeats = abs(gap) <= _MERGE_STRICT_GAP
+        else:
+            repeats = False
+
+        if not repeats:
             merged.append(dict(cue))
             continue
 
@@ -136,6 +171,11 @@ def _merge_duplicate_rows(cues: list[dict]) -> list[dict]:
 
 _CJK_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]")
 _WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[0-9A-Za-z]+")
+
+
+def _is_single_cjk(word: str) -> bool:
+    """單一漢字（非 ASCII）不足以當作重複尾證據。"""
+    return len(word) == 1 and not word.isascii()
 
 
 def _words(text: str) -> list[str]:
@@ -176,7 +216,7 @@ def parse_vtt(text: str) -> list[dict]:
     * ``WEBVTT`` / ``Kind:`` / ``Language:`` header lines
     * ``HH:MM:SS.mmm --> HH:MM:SS.mmm`` and short ``MM:SS.mmm`` timings
     * trailing cue settings such as ``align:start position:0%``
-    * ``NOTE`` comment blocks (skipped entirely)
+    * ``NOTE`` comment blocks (skipped only when not inside a cue)
     * blank cues
     * inline markup ``<c>``, ``</c>``, ``<v Name>`` and timestamp tags
       ``<00:00:12.616>``
@@ -197,9 +237,27 @@ def parse_vtt(text: str) -> list[dict]:
         body = _strip_html_and_time_markers(" ".join(buffer)).strip()
         if body:
             pending["text"] = body
+            pending["_lines"] = len(buffer)      # ← 新增這行
             cues.append(pending)
         pending = None
         buffer = []
+
+    def _is_credit(cue: dict, cue_index: int) -> bool:
+        """演者/字幕組署名判定。見工單 A+B+C 規則。"""
+        if cue_index >= 2:
+            return False        # 條件 A：只看前兩個
+        if cue.get("_lines", 1) > 1:      # 多行不可能是署名
+            return False        # 多行不是署名
+        text = cue["text"]
+        t = text.strip()
+        for pat in CREDIT_PATTERNS:
+            m = pat.fullmatch(t)
+            if m:
+                tail = m.group("tail")
+                if any(c in tail for c in PUNCT):
+                    return False   # 條件 C：含中文標點
+                return True
+        return False
 
     while i < total:
         raw = lines[i]
@@ -216,8 +274,8 @@ def parse_vtt(text: str) -> list[dict]:
             i += 1
             continue
 
-        if line.startswith("NOTE"):
-            flush()
+        # NOTE 只有在「不在 cue 內」時才當註解
+        if line.startswith("NOTE") and pending is None:
             i += 1
             # A NOTE block runs until a blank line.
             while i < total and lines[i].strip() != "":
@@ -241,6 +299,10 @@ def parse_vtt(text: str) -> list[dict]:
     # Reorder by start time only. ``sort`` is stable, so cues that begin at
     # the same instant keep the order the document used.
     cues.sort(key=lambda c: c["start"])
+    # 過濾譯者/字幕組署名（只看前兩個 cue）
+    cues = [c for i, c in enumerate(cues) if not _is_credit(c, i)]
+    for c in cues:
+        c.pop("_lines", None)
     return _merge_duplicate_rows(cues)
 
 
@@ -249,6 +311,13 @@ def parse_vtt(text: str) -> list[dict]:
 # opposite: an English track is the most faithful, translated tracks least.
 _PREFERRED_MANUAL_LANGS = ("zh-TW", "zh-Hant", "zh-Hans", "zh", "en")
 _PREFERRED_AUTO_LANGS = ("en", "zh-TW", "zh-Hant", "zh-Hans", "zh")
+
+# 語言代碼形狀：2-3 字母主碼，可選 1 個區碼（zh-TW、en、zh-Hans）
+_LANG_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$")
+
+
+def _looks_like_lang(value: str) -> bool:
+    return bool(_LANG_CODE_RE.match(value))
 
 
 def pick_source(meta: dict, prefer: str = "auto") -> dict:
@@ -279,6 +348,9 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
                         # Extract language from name or use ext as indicator
                         if "name" in entry:
                             subtitle_langs.add(entry["name"])
+                elif isinstance(entry, str):
+                    if _looks_like_lang(entry):
+                        subtitle_langs.add(entry)
 
     auto_langs: set[str] = set()
     if auto_captions:
@@ -292,8 +364,12 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
                     if "ext" in entry and entry["ext"] == "vtt":
                         if "name" in entry:
                             auto_langs.add(entry["name"])  # Also check name for language info
+                elif isinstance(entry, str):
+                    if _looks_like_lang(entry):
+                        auto_langs.add(entry)
 
-    # Priority 1: subtitles has target language → manual
+    # Priority 1: subtitles 有目標語言 → manual（工單原則：有 subtitles 就用
+    # manual，不管語言；偵好清單內的優先，否則取 subtitle_langs 裡的一個）
     if subtitle_langs:
         for lang in _PREFERRED_MANUAL_LANGS:
             if lang in subtitle_langs:
@@ -302,6 +378,12 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
                     "lang": lang,
                     "reason": f"subtitles has language {lang}",
                 }
+        chosen = next(iter(sorted(subtitle_langs)))
+        return {
+            "kind": "manual",
+            "lang": chosen,
+            "reason": f"subtitles has language {chosen}",
+        }
 
     # Priority 2: automatic_captions has entry → auto
     if auto_langs:
@@ -324,8 +406,8 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
 # ── to_taiwan ────────────────────────────────────────────────────────
 
 # ``opencc`` converts Simplified Chinese to Taiwanese Traditional. The binary
-# is resolved once at import time; a missing binary surfaces as
-# FileNotFoundError from the call site rather than silently skipping.
+# is resolved once at import time. A missing binary is reported as
+# RuntimeError so that callers only need to handle one exception type.
 _OPENCC_BIN = shutil.which("opencc") or "/opt/homebrew/bin/opencc"
 _OPENCC_ARGS = (_OPENCC_BIN, "-c", "s2twp.json")
 _OPENCC_TIMEOUT_SECONDS = 30
@@ -334,17 +416,20 @@ _OPENCC_TIMEOUT_SECONDS = 30
 def _to_taiwan_opencc(text: str) -> str:
     """Convert mainland Chinese to Taiwanese using opencc.
 
-    Raises RuntimeError when opencc exits non-zero, and
-    subprocess.TimeoutExpired when it exceeds the timeout.
+    Raises RuntimeError when the binary is missing, exits non-zero,
+    or exceeds the timeout.
     """
-    result = subprocess.run(
-        _OPENCC_ARGS,
-        input=text,
-        capture_output=True,
-        text=True,
-        timeout=_OPENCC_TIMEOUT_SECONDS,
-        check=False,
-    )
+    try:
+        result = subprocess.run(
+            _OPENCC_ARGS,
+            input=text,
+            capture_output=True,
+            text=True,
+            timeout=_OPENCC_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as exc:
+        raise RuntimeError(f"opencc not found: {_OPENCC_BIN}") from exc
     if result.returncode != 0:
         raise RuntimeError(f"opencc conversion failed: {result.stderr!r}")
     return result.stdout

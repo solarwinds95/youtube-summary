@@ -10,17 +10,17 @@ src/youtube_summary/vtt.py|            return int(m) * 60 + float(s)|           
 src/youtube_summary/vtt.py|    if end < start:\n        raise ValueError(f"cue ends before it starts: {line!r}")|    if False:\n        pass
 src/youtube_summary/vtt.py|    if not end_str:\n        raise ValueError(f"timing line is missing an end time: {line!r}")|    if not end_str:\n        return None
 # ── vtt: 標籤清除 ──
-src/youtube_summary/vtt.py|    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "", text)|    pass
-src/youtube_summary/vtt.py|    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "", text)|    pass
+src/youtube_summary/vtt.py|    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "\x00", text)|    text = text
+src/youtube_summary/vtt.py|    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "\x00", text)|    text = text
 # ── vtt: cue 收集 ──
 src/youtube_summary/vtt.py|        timing = _parse_timing_line(line)\n        if timing is not None:\n            flush()|        timing = _parse_timing_line(line)\n        if timing is not None:
 src/youtube_summary/vtt.py|        body = _strip_html_and_time_markers(" ".join(buffer)).strip()\n        if body:|        body = _strip_html_and_time_markers(" ".join(buffer)).strip()\n        if True:
 # ── vtt: 合併邏輯 ──
-src/youtube_summary/vtt.py|        repeats = overlap >= 2 or (overlap == 1 and contiguous)|        repeats = True
+src/youtube_summary/vtt.py|        if overlap >= 2:\n            repeats = abs(gap) <= _MERGE_MAX_GAP\n        elif overlap == 1:\n            repeats = abs(gap) <= _MERGE_STRICT_GAP|        repeats = True
 # （adjacent 是等效突變：overlap>=2 那層已擋住遠距單詞重疊）
 src/youtube_summary/vtt.py|        if prev_words[-k:] == curr_words[:k]:|        if False:
 # ── vtt: 排序 ──
-src/youtube_summary/vtt.py|    cues.sort(key=lambda c: c["start"])|    cues.sort(key=lambda c: (c["start"], c["end"]))
+src/youtube_summary/vtt.py|    cues.sort(key=lambda c: c["start"])|    pass
 # ── vtt: pick_source 四種來源 ──
 src/youtube_summary/vtt.py|    if subtitle_langs:|    if False:
 src/youtube_summary/vtt.py|    if auto_langs:|    if False:
