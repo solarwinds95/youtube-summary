@@ -1,0 +1,131 @@
+"""Shared LLM client for the YouTube summary pipeline."""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import socket
+import urllib.request
+from urllib.parse import urlparse
+
+
+DEFAULT_BASE_URL = "http://192.168.88.3:1234"
+DEFAULT_MODEL = "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx"
+DEFAULT_MAX_TOKENS = 4000
+DEFAULT_TEMPERATURE = 0.3
+DEFAULT_TIMEOUT = 60
+
+_PRIVATE_NETWORKS = (
+    ipaddress.ip_network("10.0.0.0/8"),
+    ipaddress.ip_network("172.16.0.0/12"),
+    ipaddress.ip_network("192.168.0.0/16"),
+    ipaddress.ip_network("127.0.0.0/8"),
+    ipaddress.ip_network("::1/128"),
+    ipaddress.ip_network("fc00::/7"),
+)
+
+
+class LLMError(RuntimeError):
+    """Raised when the shared LLM client cannot comply or use the endpoint."""
+
+
+def assert_local(url: str) -> None:
+    """Validate that url resolves only to local/private network addresses.
+
+    Raises LLMError if any resolved host is outside loopback/RFC1918 ranges.
+    """
+    parsed = urlparse(url)
+    host = parsed.hostname
+    if host is None:
+        raise LLMError(f"不合規：{url} 無法解析主機")
+
+    # Try IP literal first
+    try:
+        addr = ipaddress.ip_address(host)
+        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+            addr = addr.ipv4_mapped
+        if not any(addr in net for net in _PRIVATE_NETWORKS):
+            raise LLMError(
+                f"不合規：{host} 不是本地端點（只允許 loopback 與 RFC1918 私有網段）"
+            )
+        return
+    except ValueError:
+        pass
+
+    # Hostname -> resolve via getaddrinfo
+    try:
+        infos = socket.getaddrinfo(host, None)
+    except OSError as exc:
+        raise LLMError(
+            f"不合規：{host} 無法解析（{exc}）"
+        ) from exc
+
+    for family, _, _, _, sockaddr in infos:
+        ip = sockaddr[0]
+        # Handle IPv4-mapped IPv6: ::ffff:192.168.x.x
+        if ip.startswith("::ffff:"):
+            ip = ip.split(":")[-1]
+        try:
+            addr = ipaddress.ip_address(ip)
+        except ValueError:
+            continue
+        if not any(addr in net for net in _PRIVATE_NETWORKS):
+            raise LLMError(
+                f"不合規：{host} 不是本地端點（只允許 loopback 與 RFC1918 私有網段）"
+            )
+
+
+def base_url() -> str:
+    return os.environ.get("YT_LLM_BASE_URL", DEFAULT_BASE_URL)
+
+
+def model() -> str:
+    return os.environ.get("YT_LLM_MODEL", DEFAULT_MODEL)
+
+
+def chat(
+    prompt: str,
+    *,
+    max_tokens=None,
+    temperature=None,
+    timeout=None,
+) -> str:
+    """Send a chat completion to the configured local LLM endpoint."""
+    url = base_url().rstrip("/") + "/v1/chat/completions"
+    assert_local(url)
+
+    payload = {
+        "model": model(),
+        "messages": [{"role": "user", "content": prompt}],
+        "max_tokens": max_tokens if max_tokens is not None else DEFAULT_MAX_TOKENS,
+        "temperature": (
+            temperature if temperature is not None else DEFAULT_TEMPERATURE
+        ),
+    }
+
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={"Content-Type": "application/json"},
+    )
+
+    effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
+
+    with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+
+    choices = data.get("choices", [])
+    if not choices:
+        raise LLMError("LLM 回應無 choices 欄位")
+
+    msg = choices[0].get("message", {})
+    content = msg.get("content") or ""
+    finish_reason = choices[0].get("finish_reason", "unknown")
+
+    if not content.strip():
+        raise LLMError(
+            f"LLM 回空 content（finish_reason={finish_reason}），檢查 max_tokens"
+        )
+
+    return content

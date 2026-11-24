@@ -7,6 +7,8 @@ import re
 import urllib.request
 from typing import Callable
 
+from . import llm
+
 
 class ChapterError(Exception):
     """Raised when chapter splitting fails irrecoverably."""
@@ -269,33 +271,11 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 # ── default LLM call (real HTTP) ─────────────────────────────────
 
 def _default_llm_call(prompt: str) -> str:
-    """Real LLM call via HTTP to Nemotron on the local Ultra."""
-    payload = {
-        "model": "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx",
-        "messages": [{"role": "user", "content": prompt}],
-        "max_tokens": 4000,
-        "temperature": 0.3,
-    }
-
-    req = urllib.request.Request(
-        "http://192.168.88.3:1234/v1/chat/completions",
-        data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
-    )
-
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
-
-    msg = data["choices"][0]["message"]
-    content = msg.get("content") or ""
-
-    if not content.strip():
-        finish = data["choices"][0].get("finish_reason", "unknown")
-        raise ChapterError(
-            f"LLM 回空 content（finish_reason={finish}），檢查 max_tokens"
-        )
-
-    return content
+    """Real LLM call via the shared client."""
+    try:
+        return llm.chat(prompt)
+    except llm.LLMError as exc:
+        raise ChapterError(str(exc)) from exc
 
 
 # ── public API ────────────────────────────────────────────────────
