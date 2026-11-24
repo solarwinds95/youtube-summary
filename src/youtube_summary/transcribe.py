@@ -1,0 +1,305 @@
+"""Whisper 轉錄（seam 1：不分段路徑 + seam 2：分段、單段轉錄、繁中轉換）。
+
+本模組負責「被呼叫時正確轉錄單一或分段音檔」。
+provenance 標記由呼叫端負責；本模組只保證回傳結構不含 provenance 欄位。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+from pathlib import Path
+
+from youtube_summary.vtt import to_taiwan
+
+
+class TranscribeError(RuntimeError):
+    """轉錄失敗的自訂例外。"""
+
+
+class NoAudioTrack(Exception):
+    """檔案無音軌（合法輸入，只是沒有可轉錄內容）。"""
+
+
+_MLX_ASR_PYTHON_DEFAULT = "/Users/penny.ai/.openclaw/tools/mlx-asr-venv/bin/python"
+
+# 呼叫專屬 venv 的 python，執行這段腳本；stdout 必須只有一行 JSON。
+_MLX_ASR_SCRIPT = '''
+import json, sys
+import mlx_whisper
+r = mlx_whisper.transcribe(sys.argv[1], language="zh")
+out = [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in r.get("segments", [])]
+print(json.dumps(out, ensure_ascii=False))
+'''
+
+
+def _mlx_asr_python() -> str:
+    """回傳可執行 mlx_whisper 的 python 路徑。
+
+    優先讀 `MLX_ASR_PYTHON` 環境變數，否則用預設路徑；
+    路徑不存在時拋 TranscribeError，訊息含 `MLX_ASR_PYTHON`。
+    """
+    py = os.environ.get("MLX_ASR_PYTHON", _MLX_ASR_PYTHON_DEFAULT)
+    if not os.path.exists(py):
+        raise TranscribeError(f"MLX_ASR_PYTHON 路徑不存在：{py}")
+    return py
+
+
+def _run_whisper(seg: Path) -> list[dict]:
+    """對單一分段跑 mlx_whisper，回傳該段內相對時間的 rows。
+
+    每行：{"start": float, "end": float, "text": str}，時間為相對於該段開頭的秒數。
+    """
+    py = _mlx_asr_python()
+    result = subprocess.run(
+        [py, "-c", _MLX_ASR_SCRIPT, str(seg)],
+        capture_output=True,
+        text=True,
+        timeout=600,
+    )
+    if result.returncode != 0:
+        raise TranscribeError(
+            f"mlx_whisper 執行失敗（rc={result.returncode}）："
+            f"{result.stderr.strip()[:300]}"
+        )
+
+    # stdout 應只有一行 JSON。若 mlx_whisper 等 library 把進度訊息
+    # 印到 stdout，取最後一個非空白行再解析，避免被前面的雜訊污染。
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    payload = lines[-1] if lines else ""
+    try:
+        rows = json.loads(payload)
+    except (json.JSONDecodeError, ValueError) as exc:
+        raise TranscribeError(
+            f"無法解析轉錄輸出（{exc}）：stdout={result.stdout[:200]!r}"
+        )
+
+    return [
+        {"start": float(r["start"]), "end": float(r["end"]), "text": str(r["text"])}
+        for r in rows
+    ]
+
+
+def _duration_sec(audio: Path) -> float:
+    """用 ffprobe 取得音檔總時長（秒）。"""
+    raw = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", str(audio)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if raw.returncode != 0:
+        raise TranscribeError(
+            f"ffprobe 無法讀取時長：{audio.name}；stderr={raw.stderr.strip()[:200]}"
+        )
+    try:
+        total = float(raw.stdout.strip())
+    except ValueError:
+        raise TranscribeError(
+            f"無法取得音訊長度：{audio.name}；ffprobe stdout={raw.stdout!r}"
+        )
+    if total <= 0:
+        raise TranscribeError("音訊長度為 0")
+    return total
+
+
+def _ensure_pcm_wav(audio: Path, workdir: Path) -> Path:
+    """確保是 16-bit PCM WAV（16 kHz mono）；不是就轉。probe 失敗必須明確報錯。
+
+    損壞或非音訊檔案 → TranscribeError；無音軌 → NoAudioTrack。
+    """
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=codec_name,sample_rate,channels",
+         "-of", "csv=p=0", str(audio)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if probe.returncode != 0:
+        raise TranscribeError(
+            f"ffprobe 無法讀取音訊：{audio.name}；stderr={probe.stderr.strip()[:200]}"
+        )
+    if not probe.stdout.strip():
+        # 無音軌（例如純畫面 mp4）：returncode=0 但 stdout 為空。
+        raise NoAudioTrack(f"檔案無音軌：{audio.name}")
+
+    parts = probe.stdout.strip().split(",")
+    if len(parts) < 3:
+        raise TranscribeError(f"ffprobe 輸出格式異常：{probe.stdout!r}")
+
+    if parts[:3] == ["pcm_s16le", "16000", "1"]:
+        return audio
+
+    target = workdir / (audio.stem + "_pcm.wav")
+    subprocess.run(
+        ["ffmpeg", "-i", str(audio), "-ar", "16000", "-ac", "1",
+         "-c:a", "pcm_s16le", "-y", str(target)],
+        capture_output=True, timeout=300, check=True,
+    )
+    return target
+
+
+def _split(audio: Path, workdir: Path, segment_sec: int) -> list[Path]:
+    """將音檔切成不超過 segment_sec 秒的片段。
+
+    必須是 WAV 16k mono 才能用 `-c copy`；若輸入不是，先轉成 PCM WAV。
+    音檔長度 <= segment_sec 時不分段，回 [audio]。
+    """
+    total = _duration_sec(audio)
+    if total <= segment_sec:
+        return [audio]
+
+    pcm = _ensure_pcm_wav(audio, workdir)
+
+    # 切段：seg_000.wav, seg_001.wav, ...（半開區間 [start, start+segment_sec)）
+    out_pattern = str(workdir / "seg_%03d.wav")
+    subprocess.run(
+        ["ffmpeg", "-i", str(pcm), "-f", "segment",
+         "-segment_time", str(segment_sec),
+         "-c", "copy", out_pattern],
+        capture_output=True, timeout=300, check=True,
+    )
+
+    segs = sorted(workdir.glob("seg_*.wav"))
+    return segs
+
+
+def _silence_ratio(seg: Path) -> float:
+    """回傳 [0.0, 1.0]：靜音時長 / 音訊總時長。
+
+    作法：
+      1. ffprobe 取 format=duration 作為 total；
+         parse 失敗（N/A 或空字串）→ TranscribeError，訊息含 ffprobe stdout；
+         total <= 0 → TranscribeError("音訊長度為 0")。
+      2. ffmpeg -i <seg> -af silencedetect=noise=-30dB:d=0.5 -f null -
+         解析 stderr 的 silence_duration: X 行，加總成 silent_total。
+      3. 回傳 min(silent_total / total, 1.0)。
+
+    silencedetect 的輸出在 stderr，不是 stdout。
+    """
+    # 1) 取總時長
+    raw = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", str(seg)],
+        capture_output=True, text=True, timeout=30,
+    )
+    if raw.returncode != 0:
+        raise TranscribeError(
+            f"ffprobe 無法讀取時長：{seg.name}；stderr={raw.stderr.strip()[:200]}"
+        )
+    try:
+        total = float(raw.stdout.strip())
+    except ValueError:
+        # ffprobe 可能回 "N/A" 或空字串（無音軌、損壞檔）
+        raise TranscribeError(
+            f"無法取得音訊長度：{seg.name}；ffprobe stdout={raw.stdout!r}"
+        )
+    if total <= 0:
+        raise TranscribeError("音訊長度為 0")
+
+    # 2) 取靜音段總長（silencedetect 的輸出在 stderr）
+    det = subprocess.run(
+        ["ffmpeg", "-i", str(seg), "-af",
+         "silencedetect=noise=-30dB:d=0.5", "-f", "null", "-"],
+        capture_output=True, text=True, timeout=120,
+    )
+    if det.returncode != 0:
+        raise TranscribeError(
+            f"silencedetect 失敗：{seg.name}；stderr={det.stderr.strip()[:200]}"
+        )
+
+    silent_total = 0.0
+    for line in det.stderr.splitlines():
+        if "silence_duration:" in line:
+            try:
+                silent_total += float(
+                    line.split("silence_duration:")[1].strip()
+                )
+            except ValueError:
+                continue
+
+    # 3) 比例，上限 1.0
+    return min(silent_total / total, 1.0)
+
+
+def _is_silent(seg: Path) -> bool:
+    """判定是否整段靜音。閾值 0.9 寫在這個函式裡。"""
+    return _silence_ratio(seg) >= 0.9
+
+
+
+def _has_audio_track(audio: Path) -> bool:
+    """偵測檔案是否包含音軌；無音軌（例如純畫面 mp4）回 False。"""
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=codec_name", "-of", "csv=p=0",
+         str(audio)],
+        capture_output=True, text=True, timeout=30,
+    )
+    return bool(probe.stdout.strip())
+
+
+def _transcribe_one(seg: Path, seg_index: int, segment_sec: int) -> list[dict]:
+    """轉錄單一分段，加上時間偏移並套用 to_taiwan()。
+
+    rows 來自 _run_whisper，時間為相對於該段開頭的秒數；
+    加上 offset = seg_index * segment_sec 後成為相對原始音檔的絕對秒數。
+    to_taiwan() 必須在時間軸偏移之前或同時做，因為合併後的整段文字
+    失去與時間的對應。
+    """
+    if not _has_audio_track(seg):
+        raise NoAudioTrack(f"檔案無音軌：{seg.name}")
+    if _is_silent(seg):
+        return []
+    rows = _run_whisper(seg)
+    if not any(r["text"].strip() for r in rows):
+        return []
+    offset = seg_index * segment_sec
+    return [
+        {"start": offset + r["start"],
+         "end": offset + r["end"],
+         "text": to_taiwan(r["text"], "zh")}
+        for r in rows
+    ]
+
+
+def transcribe(audio: Path, workdir: Path, segment_sec: int = 600) -> list[dict]:
+    """轉錄音檔，支援分段。
+
+    回傳 [{"start": float, "end": float, "text": str}]，時間軸為相對
+    原始音檔的絕對秒數（分段時已加偏移）。
+
+    長度 <= segment_sec 時不分段，單段處理（start=0，end=實際長度）。
+    超過 segment_sec 時切成多段，逐段轉錄後合併。
+    """
+    if segment_sec <= 0:
+        raise TranscribeError("segment_sec must be positive")
+    if not audio.exists():
+        raise TranscribeError(f"音檔不存在：{audio}")
+    if not workdir.is_dir():
+        raise TranscribeError(f"workdir 不存在（不自動建立）：{workdir}")
+
+    total = _duration_sec(audio)
+
+    segs: list[Path] = []
+    out: list[dict] = []
+    try:
+        if total <= segment_sec:
+            segs = [audio]
+        else:
+            segs = _split(audio, workdir, segment_sec)
+        for i, seg in enumerate(segs):
+            out.extend(_transcribe_one(seg, i, segment_sec))
+    except NoAudioTrack:
+        return []
+    finally:
+        if len(segs) > 1:
+            for seg in segs:
+                seg.unlink(missing_ok=True)
+
+    # 末段 end 不能超過音檔實際長度（ffmpeg segment 可能產生略微越界的段）
+    if out:
+        for r in out:
+            if r["end"] > total:
+                r["end"] = total
+
+    return out

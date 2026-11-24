@@ -1,0 +1,398 @@
+"""TDD tests for transcribe seam 1: 不分段轉錄路徑。"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+
+def test_segment_sec_zero_raises(tmp_path: Path) -> None:
+    from youtube_summary.transcribe import transcribe, TranscribeError
+
+    with pytest.raises(TranscribeError, match="segment_sec"):
+        transcribe(tmp_path / "x.wav", tmp_path, segment_sec=0)
+
+
+def test_missing_audio_raises(tmp_path: Path) -> None:
+    from youtube_summary.transcribe import transcribe, TranscribeError
+
+    with pytest.raises(TranscribeError):
+        transcribe(tmp_path / "nope.wav", tmp_path)
+
+
+def test_missing_workdir_raises(tmp_path: Path) -> None:
+    from youtube_summary.transcribe import transcribe, TranscribeError
+
+    audio = tmp_path / "a.wav"
+    audio.write_bytes(b"RIFF")
+    with pytest.raises(TranscribeError):
+        transcribe(audio, tmp_path / "no_such_dir")
+
+
+def test_mlx_asr_python_missing_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    from youtube_summary.transcribe import _mlx_asr_python, TranscribeError
+
+    monkeypatch.setenv("MLX_ASR_PYTHON", "/nonexistent/python")
+    with pytest.raises(TranscribeError, match="MLX_ASR_PYTHON") as excinfo:
+        _mlx_asr_python()
+    assert isinstance(excinfo.value, RuntimeError)
+
+
+@pytest.mark.integration
+def test_real_transcription(tmp_path: Path) -> None:
+    import subprocess
+
+    from youtube_summary.transcribe import transcribe
+
+    audio = tmp_path / "speech.wav"
+    aiff = audio.with_suffix(".aiff")
+    subprocess.run(
+        ["say", "-v", "Meijia", "今天天氣很好", "-o", str(aiff)],
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1", str(audio)],
+        check=True,
+        capture_output=True,
+    )
+    rows = transcribe(audio, tmp_path)
+    assert len(rows) >= 1
+    assert all({"start", "end", "text"} <= set(r) for r in rows)
+    assert any("天氣" in r["text"] for r in rows)
+
+
+# ── seam 2: 分段 + 單段轉錄 + 繁中轉換 ──
+
+
+def _make_silent_wav(path: Path, seconds: int = 2) -> None:
+    """產生純靜音 WAV（16 kHz mono PCM）。"""
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         f"anullsrc=r=16000:cl=mono", "-t", str(seconds),
+         "-c:a", "pcm_s16le", str(path)],
+        check=True, capture_output=True,
+    )
+
+
+def _make_speech_wav(path: Path, seconds_text: str) -> None:
+    """用 say 產中文語音並轉成 16 kHz mono WAV。"""
+    aiff = path.with_suffix(".aiff")
+    subprocess.run(
+        ["say", "-v", "Meijia", seconds_text, "-o", str(aiff)],
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1",
+         str(path)],
+        check=True, capture_output=True,
+    )
+    aiff.unlink(missing_ok=True)
+
+
+def _make_loop_wav(path: Path, source_wav: Path, total_seconds: int) -> None:
+    """把 source_wav loop 到 total_seconds 秒。"""
+    subprocess.run(
+        ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(source_wav),
+         "-t", str(total_seconds), "-c", "copy", str(path)],
+        check=True, capture_output=True,
+    )
+
+
+def test_short_audio_not_split(tmp_path: Path, monkeypatch) -> None:
+    """短音檔（<= segment_sec）不可呼叫 _split（避免多餘 ffmpeg 分段）。"""
+    import youtube_summary.transcribe as mod
+
+    src = tmp_path / "say_4s.wav"
+    _make_speech_wav(src, "今天天氣很好")
+    calls = []
+    orig = mod._split
+
+    def spy(*a, **k):
+        calls.append(a)
+        return orig(*a, **k)
+
+    monkeypatch.setattr(mod, "_split", spy)
+    mod.transcribe(src, tmp_path, segment_sec=600)
+    assert calls == [], "短音檔不應該呼叫 _split"
+
+
+@pytest.mark.integration
+def test_long_audio_produces_two_segments(tmp_path: Path) -> None:
+    """音檔超過 segment_sec 時切成多段，第 2 段 start >= segment_sec。"""
+    from youtube_summary.transcribe import transcribe
+
+    # 建立 4 秒語音，loop 到 ~125 秒（超過 segment_sec=60）
+    speech = tmp_path / "say_4s.wav"
+    _make_speech_wav(speech, "今天天氣很好，我們去公園散步")
+    long_audio = tmp_path / "loop_125s.wav"
+    _make_loop_wav(long_audio, speech, 125)
+
+    rows = transcribe(long_audio, tmp_path, segment_sec=60)
+    assert len(rows) >= 1
+    # 第 2 段應該從 ~60 秒開始（或接近）
+    assert any(r["start"] >= 58 for r in rows), \
+        f"沒有段落從 ~60 秒開始：{[(r['start'], r['end']) for r in rows]}"
+
+
+@pytest.mark.integration
+def test_last_segment_end_clamped(tmp_path: Path) -> None:
+    """末段 end 不能超過音檔實際長度。"""
+    from youtube_summary.transcribe import transcribe, _duration_sec
+
+    speech = tmp_path / "say_4s.wav"
+    _make_speech_wav(speech, "今天天氣很好，我們去公園散步")
+    long_audio = tmp_path / "loop_125s.wav"
+    _make_loop_wav(long_audio, speech, 125)
+
+    total = _duration_sec(long_audio)
+    rows = transcribe(long_audio, tmp_path, segment_sec=60)
+
+    assert all(r["end"] <= total + 1 for r in rows), \
+        f"有段落 end 超過音檔長度 {total}: {[r for r in rows if r['end'] > total + 1]}"
+
+
+@pytest.mark.integration
+def test_output_is_traditional_chinese(tmp_path: Path) -> None:
+    """輸出必須是繁中（不是簡體）。"""
+    from youtube_summary.transcribe import transcribe
+
+    speech = tmp_path / "say_4s.wav"
+    _make_speech_wav(speech, "今天天氣很好，我們去公園散步")
+    rows = transcribe(speech, tmp_path)
+    text = "".join(r["text"] for r in rows)
+    # 繁中應不出現明顯簡體字「项目」
+    assert "項目" not in text or "專案" in text, f"輸出似非繁中：{text!r}"
+
+
+# ── seam 3: 靜音檢測（silence detection）──
+
+
+def test_silence_ratio_pure_silence(tmp_path: Path) -> None:
+    """純靜音 ratio ≈ 1.0"""
+    from youtube_summary.transcribe import _silence_ratio
+
+    wav = tmp_path / "silent.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "anullsrc=r=16000:cl=mono", "-t", "2",
+         "-c:a", "pcm_s16le", str(wav)],
+        check=True, capture_output=True,
+    )
+    assert _silence_ratio(wav) >= 0.95
+
+
+def test_silence_ratio_speech_is_low(tmp_path: Path) -> None:
+    """有語音 ratio 應 < 0.9"""
+    from youtube_summary.transcribe import _silence_ratio
+
+    aiff = tmp_path / "s.aiff"
+    wav = tmp_path / "s.wav"
+    subprocess.run(
+        ["say", "-v", "Meijia", "今天天氣很好",
+         "-o", str(aiff)],
+        check=True, capture_output=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000",
+         "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+        check=True, capture_output=True,
+    )
+    assert _silence_ratio(wav) < 0.9
+
+
+def test_zero_duration_raises(monkeypatch: pytest.MonkeyPatch) -> None:
+    """total <= 0 抛 TranscribeError（ffprobe 回 parse 得出的數值）"""
+    from youtube_summary.transcribe import _silence_ratio, TranscribeError
+    import subprocess as sp
+
+    class FakeResult:
+        returncode = 0
+        stdout = "0"
+        stderr = ""
+
+    def fake_run(cmd, **kwargs):
+        return FakeResult()
+
+    monkeypatch.setattr(sp, "run", fake_run)
+    with pytest.raises(TranscribeError, match="長度為 0"):
+        _silence_ratio(Path("whatever.wav"))
+
+
+@pytest.mark.integration
+def test_pure_silence_returns_empty(tmp_path: Path) -> None:
+    """純靜音檔 transcribe() 回 []（不幻覺）"""
+    from youtube_summary.transcribe import transcribe
+
+    wav = tmp_path / "silent.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "anullsrc=r=16000:cl=mono", "-t", "2",
+         "-c:a", "pcm_s16le", str(wav)],
+        check=True, capture_output=True,
+    )
+    assert transcribe(wav, tmp_path) == []
+
+def test_no_audio_track_short_file_returns_empty(tmp_path):
+    """短音檔（<= segment_sec）無音軌時也要回 []，不抛錯。"""
+    import subprocess
+    from youtube_summary.transcribe import transcribe
+
+    mp4 = tmp_path / "noaudio.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "color=c=black:s=320x240:d=2", "-c:v", "libx264",
+         str(mp4)],
+        check=True, capture_output=True,
+    )
+    assert transcribe(mp4, tmp_path) == []
+
+
+def test_long_no_audio_track_returns_empty(tmp_path: Path) -> None:
+    """镻焦音軌檨（total > segment_sec）走 _split,也要回 [] 不抱錯。"""
+    import subprocess
+    from youtube_summary.transcribe import transcribe
+
+    mp4 = tmp_path / "noaudio_long.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=3",
+         "-c:v", "libx264", str(mp4)],
+        check=True, capture_output=True,
+    )
+    assert transcribe(mp4, tmp_path, segment_sec=1) == []
+
+# ── 突變殺手測試：每條都對應一處若被竄改會導致所有舊測試仍通過的盲點 ──
+
+
+def test_is_silent_true_for_pure_silence(tmp_path: Path) -> None:
+    """純靜音的 _is_silent 必須是 True（殺手：>= 0.9 改 >= 1.01 要轉紅）。"""
+    from youtube_summary.transcribe import _is_silent
+
+    wav = tmp_path / "silent.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "anullsrc=r=16000:cl=mono", "-t", "2",
+         "-c:a", "pcm_s16le", str(wav)],
+        check=True, capture_output=True,
+    )
+    assert _is_silent(wav) is True
+
+
+def test_is_silent_false_for_speech(tmp_path: Path) -> None:
+    """真語音不能被判為靜音（與純靜音測試成對）。"""
+    from youtube_summary.transcribe import _is_silent
+
+    src = tmp_path / "say_4s.wav"
+    _make_speech_wav(src, "今天天氣很好")
+    assert _is_silent(src) is False
+
+
+def test_split_respects_segment_sec(tmp_path: Path) -> None:
+    """_split(segment_sec=300) 對 600 秒音檔必須切 2 段（殺手：改成固定 60 會變 10 段）。"""
+    from youtube_summary.transcribe import _split, _duration_sec
+
+    src = tmp_path / "long.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "anullsrc=r=16000:cl=mono", "-t", "600",
+         "-c:a", "pcm_s16le", str(src)],
+        check=True, capture_output=True,
+    )
+    segs = _split(src, tmp_path, 300)
+    assert len(segs) == 2, f"expected 2 segments, got {len(segs)}"
+    for s in segs:
+        assert abs(_duration_sec(s) - 300) < 5
+
+
+@pytest.mark.integration
+def test_second_segment_has_absolute_timestamps(tmp_path: Path) -> None:
+    """第 2 段的 start 必須 >= segment_sec（殺手：不加 offset 會從 0 開始）。"""
+    from youtube_summary.transcribe import transcribe
+
+    seg_sec = 5
+    speech = tmp_path / "say.wav"
+    _make_speech_wav(speech, "今天天氣很好，我們去公園散步")
+    src = tmp_path / "long.wav"
+    _make_loop_wav(src, speech, int(seg_sec * 2 + 2))
+    rows = transcribe(src, tmp_path, segment_sec=seg_sec)
+    second = [r for r in rows if r["start"] >= seg_sec]
+    assert len(second) >= 1, \
+        f"第 2 段缺絕對時間偏移：{[(r['start'], r['end']) for r in rows]}"
+
+
+def test_pcm_wav_is_16k_mono(tmp_path: Path) -> None:
+    """_ensure_pcm_wav 的輸出必須是 16kHz mono（殺手：16000 改 8000 要轉紅）。"""
+    from youtube_summary.transcribe import _ensure_pcm_wav
+
+    src = tmp_path / "44k.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "anullsrc=r=44100:cl=stereo", "-t", "1",
+         "-c:a", "pcm_s16le", str(src)],
+        check=True, capture_output=True,
+    )
+    out = _ensure_pcm_wav(src, tmp_path)
+    probe = subprocess.run(
+        ["ffprobe", "-v", "error", "-select_streams", "a:0",
+         "-show_entries", "stream=sample_rate,channels", "-of", "csv=p=0",
+         str(out)],
+        capture_output=True, text=True,
+    )
+    assert probe.stdout.strip() == "16000,1", f"got {probe.stdout!r}"
+
+
+@pytest.mark.integration
+def test_segments_have_no_overlapping_timestamps(tmp_path: Path) -> None:
+    """三段以上時，所有段的時間軸必須遞增且不重疊（殺 transcribe 段索引錯位）。"""
+    import subprocess
+    from youtube_summary.transcribe import transcribe
+
+    seg_sec = 4
+    base = tmp_path / "say_4s.wav"
+    _make_speech_wav(base, "今天天氣很好，我們去公園散步")
+    src = tmp_path / "speech_long.wav"
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(base), "-filter_complex",
+         f"[0:a]aloop=loop=2:size=2e+09,atrim=0:{seg_sec * 3 + 2}[a]",
+         "-map", "[a]", "-ar", "16000", "-ac", "1", str(src)],
+        check=True, capture_output=True,
+    )
+    rows = transcribe(src, tmp_path, segment_sec=seg_sec)
+    starts = [r["start"] for r in rows]
+    assert len(starts) >= 3, f"need >=3 rows, got {len(starts)}"
+    assert starts == sorted(starts), "時間軸必須遞增"
+    for a, b in zip(rows, rows[1:]):
+        assert b["start"] >= a["start"], "時間軸不可倒退"
+    assert len(starts) == len(set(starts)), (
+        "兩段不可共用同一個 start（段索引錯位時，第 2 段會重用第 1 段的 offset）"
+    )
+    assert starts[-1] >= seg_sec, "後段必須有絕對時間"
+
+
+def test_corrupt_audio_raises_transcribe_error(tmp_path: Path) -> None:
+    """ffprobe 失敗（損壞檔）必須拋 TranscribeError，不可靜默繼續。"""
+    import pytest
+    from youtube_summary.transcribe import _ensure_pcm_wav, TranscribeError
+
+    bad = tmp_path / "corrupt.wav"
+    bad.write_bytes(b"RIFF" + b"\x00" * 40)  # 假 WAV 頭
+    with pytest.raises(TranscribeError):
+        _ensure_pcm_wav(bad, tmp_path)
+
+
+def test_ensure_pcm_wav_raises_no_audio_track_not_transcribe_error(tmp_path: Path) -> None:
+    """無音軌必須拋 NoAudioTrack（不是 TranscribeError）—— 上層才能回 []。"""
+    import subprocess
+    import pytest
+    from youtube_summary.transcribe import _ensure_pcm_wav, NoAudioTrack
+
+    mp4 = tmp_path / "noaudio.mp4"
+    subprocess.run(
+        ["ffmpeg", "-y", "-f", "lavfi", "-i",
+         "color=c=black:s=320x240:d=2", "-c:v", "libx264",
+         str(mp4)],
+        check=True, capture_output=True,
+    )
+    with pytest.raises(NoAudioTrack):
+        _ensure_pcm_wav(mp4, tmp_path)

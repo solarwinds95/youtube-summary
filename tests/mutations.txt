@@ -36,28 +36,42 @@ src/youtube_summary/vtt.py|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\u
 # ── ticket 03: fetch layer ──
 src/youtube_summary/fetch.py|        ["yt-dlp", "--dump-single-json", "--no-warnings", url],|        ["yt-dlp", url],
 src/youtube_summary/fetch.py|            if _means_no_subtitles(result.stderr.lower()):\n                return None|            if False:\n                return None
-src/youtube_summary/fetch.py|    if "sign in to confirm your age" in s:\n        return "age_restricted"|    if False:\n        return "age_restricted"
-src/youtube_summary/fetch.py|        "-f", f"best[height<={max_height}]",|        "-f", "best",
+src/youtube_summary/fetch.py|    if "sign in to confirm your age" in combined:\n        return "age_restricted"|    if False:\n        return "age_restricted"
+src/youtube_summary/fetch.py|        f"best[height<={max_height}][ext=mp4]",|        "-f", "best",
 src/youtube_summary/fetch.py|    if shutil.which(name) is None:\n            missing.append(name)|    if False:\n            missing.append(name)
 src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir
 src/youtube_summary/fetch.py|        produced = sorted(job_dir.glob("*.vtt"))|        produced = sorted(outdir.glob("*.vtt"))# ── 三票整體審查補的（2026-11-20）──
-src/youtube_summary/fetch.py|    if "longer than" in s or "maximum duration" in s or "video is too long" in s:\n        return "too_long"|    if False:\n        return "too_long"
+src/youtube_summary/fetch.py|    if any(m in combined for m in ("longer than", "maximum duration", "video is too long")):\n        return "too_long"|    if False:\n        return "too_long"
 src/youtube_summary/fetch.py|        raise FetchError("unknown", f"ffmpeg re-encode failed: {ff.stderr.strip()}")|        raise FetchError("no_audio", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
 # ── ticket 03: fetch layer S1-S5 mutations ──
 src/youtube_summary/fetch.py|        ["yt-dlp", "--dump-single-json", "--no-warnings", url],|        ["yt-dlp", url],
 src/youtube_summary/fetch.py|            if _means_no_subtitles(result.stderr.lower()):\n                return None|            if False:\n                return None
-src/youtube_summary/fetch.py|    if "sign in to confirm your age" in s:\n        return "age_restricted"|    if False:\n        return "age_restricted"
-src/youtube_summary/fetch.py|        "-f", f"best[height<={max_height}]",|        "-f", "best",
+src/youtube_summary/fetch.py|    if "sign in to confirm your age" in combined:\n        return "age_restricted"|    if False:\n        return "age_restricted"
+src/youtube_summary/fetch.py|        f"best[height<={max_height}][ext=mp4]",|        "-f", "best",
 src/youtube_summary/fetch.py|    if shutil.which(name) is None:\n            missing.append(name)|    if False:\n            missing.append(name)
 src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir
 src/youtube_summary/fetch.py|        produced = sorted(job_dir.glob("*.vtt"))|        produced = sorted(outdir.glob("*.vtt"))
 # ── S1: URL hostname whitelist exact match mutation ──
-src/youtube_summary/fetch.py|        return hostname.lower() in ALLOWED_URL_HOSTS|        return hostname.endswith(ALLOWED_URL_HOSTS.pop())
+src/youtube_summary/fetch.py|    return hostname in ALLOWED_URL_HOSTS|        return hostname.endswith(ALLOWED_URL_HOSTS.pop())
 # ── S2: _reported_path job_dir parameter mutation ──
-src/youtube_summary/fetch.py|def _reported_path(stdout: str, job_dir: str | None = None)|def _reported_path(stdout: str)
+src/youtube_summary/fetch.py|def _reported_path(stdout: str, job_dir: str | Path) -> Path | None:|def _reported_path(stdout: str) -> Path | None:
 # ── S3: max-filesize mutation ──
-src/youtube_summary/fetch.py|            "yt-dlp", "-x", "--audio-format", "wav"|            "yt-dlp", "-x", "--audio-format", "wav", "--max-filesize", "500M"
+src/youtube_summary/fetch.py|        "yt-dlp",\n        "-x",|        "yt-dlp",\n        "-x", "--audio-format", "wav", "--max-filesize", "500M"
 # ── S4: tempfile.mkdtemp mutation ──
 src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir / "fixed"
 # ── S5: original.unlink() mutation ──
 src/youtube_summary/fetch.py|    target = downloaded.with_name(downloaded.stem + "_16k.wav")|    original.unlink()
+
+# ── ticket 04: whisper fallback (transcribe) ──
+# 每條都已在驗收時實測 KILLED（見 .scratch/youtube-summary/review-log-04.md）
+src/youtube_summary/transcribe.py|return _silence_ratio(seg) >= 0.9|return _silence_ratio(seg) >= 1.01
+src/youtube_summary/transcribe.py|return _silence_ratio(seg) >= 0.9|return False
+src/youtube_summary/transcribe.py|"-segment_time", str(segment_sec)|"-segment_time", "60"
+src/youtube_summary/transcribe.py|out.extend(_transcribe_one(seg, i, segment_sec))|out.extend(_transcribe_one(seg, max(i-1,0), segment_sec))
+src/youtube_summary/transcribe.py|{"start": offset + r["start"],|{"start": r["start"],
+src/youtube_summary/transcribe.py|["ffmpeg", "-i", str(audio), "-ar", "16000", "-ac", "1",|["ffmpeg", "-i", str(audio), "-ar", "8000", "-ac", "1",
+src/youtube_summary/transcribe.py|if probe.returncode != 0:|if False:
+src/youtube_summary/transcribe.py|raise NoAudioTrack(f"檔案無音軌：{audio.name}")|raise TranscribeError(f"檔案無音軌：{audio.name}")
+src/youtube_summary/transcribe.py|raise NoAudioTrack(f"檔案無音軌：{seg.name}")|raise TranscribeError(f"檔案無音軌：{seg.name}")
+src/youtube_summary/transcribe.py|if not any(r["text"].strip() for r in rows):|if any(r["text"].strip() for r in rows):
+src/youtube_summary/transcribe.py|            out.extend(_transcribe_one(seg, i, segment_sec))|            _t = _transcribe_one(seg, i, segment_sec)\n            for _x in _t: _x["text"] = ""\n            out.extend(_t)
