@@ -11,10 +11,17 @@ from urllib.parse import urlparse
 
 
 DEFAULT_BASE_URL = "http://192.168.88.3:1234"
-DEFAULT_MODEL = "gemma-4-26b-a4b-it-qat"
+DEFAULT_MODEL = "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx"
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
 DEFAULT_TIMEOUT = 60
+
+# Nemotron is a reasoning model: it emits a reasoning_content stream before
+# the visible answer, and those tokens count against max_tokens. At the
+# OpenAI-compatible layer this is exposed as `par` — parallel reasoning
+# streams. Three streams is the measured sweet spot for this host: one
+# stream takes 28s per chapter, which at 40 chapters dominates the run.
+DEFAULT_PAR = 3
 
 _PRIVATE_NETWORKS = (
     ipaddress.ip_network("10.0.0.0/8"),
@@ -90,6 +97,7 @@ def chat(
     max_tokens=None,
     temperature=None,
     timeout=None,
+    par=None,
 ) -> str:
     """Send a chat completion to the configured local LLM endpoint."""
     url = base_url().rstrip("/") + "/v1/chat/completions"
@@ -102,6 +110,7 @@ def chat(
         "temperature": (
             temperature if temperature is not None else DEFAULT_TEMPERATURE
         ),
+        "par": par if par is not None else DEFAULT_PAR,
     }
 
     req = urllib.request.Request(
