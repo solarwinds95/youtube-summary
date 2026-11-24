@@ -1,0 +1,246 @@
+"""PDF 輸出（ticket 09）。
+
+以 weasyprint 將 YouTube 摘要渲染為含封面、目錄與中英兩欄對照的 PDF。
+"""
+
+from __future__ import annotations
+
+import html
+import re
+from datetime import datetime
+from pathlib import Path
+from typing import Mapping, Sequence
+
+from weasyprint import HTML
+
+
+class PDFError(RuntimeError):
+    """PDF 產生失敗。"""
+
+
+_NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+")
+
+
+def _slugify(title: str) -> str:
+    """標題 → 檔名 slug，去標點、空白轉 `-`，最多 50 字元。"""
+    slug = _NON_SLUG.sub("-", title or "").strip("-")
+    return slug[:50] or "untitled"
+
+
+_PROVENANCE_LABELS: dict[str, str] = {
+    "manual": "人工字幕（作者提供）",
+    "auto": "YouTube 自動字幕（機器產生）",
+    "whisper": "本地語音轉錄",
+    "description": "影片說明欄（無字幕）",
+}
+
+
+def _fmt_time(seconds: float) -> str:
+    """秒 → hh:mm:ss（含小時）或 mm:ss。"""
+    total = int(round(float(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def _escape(text) -> str:
+    """HTML 轉義（使用 html.escape，非 Markdown 的 _escape_md）。"""
+    return html.escape(str(text or ""), quote=True)
+
+
+def _chapter_number(chapter: Mapping) -> int:
+    """章節編號（1-based），依 chapter 內的 index 欄位。"""
+    return int(chapter.get("index", 0) or 0) + 1
+
+
+def _image_src(path_or_url: str) -> str:
+    """回傳可供 weasyprint 使用的絕對 file:// 路徑。"""
+    s = path_or_url.strip()
+    if s.startswith("file://"):
+        return s
+    return "file://" + str(Path(s).resolve())
+
+
+# ── Seam 3：封面 ──────────────────────────────────────────
+
+def _render_cover(meta: Mapping, thumbnail) -> str:
+    title = _escape(str(meta.get("title", "untitled") or "untitled"))
+    channel = _escape(str(meta.get("channel", "") or ""))
+    duration = meta.get("duration")
+    duration_str = _fmt_time(float(duration)) if duration is not None else "未知"
+    chapter_count = int(meta.get("chapter_count", 0) or 0)
+    provenance_label = _escape(str(meta.get("provenance_label", "") or ""))
+    today = datetime.now().strftime("%Y-%m-%d")
+
+    parts: list[str] = ['<section class="cover">']
+    if thumbnail:
+        src = _image_src(str(thumbnail))
+        parts.append(f'<img class="cover-thumb" src="{src}" alt="縮圖">')
+    parts.extend(
+        [
+            f"<h1>{title}</h1>",
+            f'<p class="cover-meta">{channel} · {duration_str} · 章節數：{chapter_count}</p>',
+            f'<p class="cover-source">逐字稿來源：{provenance_label}</p>',
+            f'<p class="cover-date">處理於 {today}</p>',
+            "</section>",
+        ]
+    )
+    return "\n".join(parts)
+
+
+# ── Seam 4：目錄 ──────────────────────────────────────────
+
+def _render_toc(chapters: Sequence[Mapping]) -> str:
+    items = []
+    for ch in chapters:
+        num = _chapter_number(ch)
+        title = _escape(str(ch.get("title", "") or ""))
+        items.append(
+            f'  <a href="#ch-{num:02d}">{title}</a>'
+        )
+    return (
+        '<section class="toc">\n'
+        '  <h2>目錄</h2>\n'
+        + "\n".join(items)
+        + "\n</section>"
+    )
+
+
+# ── Seam 5：章節中英兩欄（或單欄）─────────────────────────
+
+def _render_chapter_pair(chapter: Mapping) -> str:
+    num = _chapter_number(chapter)
+    title = _escape(str(chapter.get("title", "") or ""))
+    start = float(chapter.get("start", 0) or 0)
+    end = float(chapter.get("end", 0) or 0)
+    timerange = f"{_fmt_time(start)}–{_fmt_time(end)}"
+    zh = str(chapter.get("zh", "") or "")
+    en = chapter.get("en")
+
+    img_tag = ""
+    frame = chapter.get("frame")
+    if frame:
+        src = _image_src(str(frame))
+        img_tag = f'<img class="chapter-thumb" src="{src}" alt="{_escape(title)}">'
+
+    if en is not None and str(en).strip():
+        cols = (
+            '<div class="row">'
+            f'<div class="zh">{_escape(zh)}</div>'
+            f'<div class="en">{_escape(str(en))}</div>'
+            "</div>"
+        )
+    else:
+        cols = f'<div class="zh">{_escape(zh)}</div>'
+
+    body: list[str] = [
+        f'<section class="chapter" id="ch-{num:02d}">',
+        f'  <h2>{title}</h2>',
+        f'  <p class="timerange">{timerange}</p>',
+        f"  {cols}",
+    ]
+    if img_tag:
+        body.append(f"  {img_tag}")
+    body.append("</section>")
+    return "\n".join(body)
+
+
+# ── Seam 2：組裝完整 HTML ────────────────────────────────
+
+_CSS = """
+@page {
+  size: A4;
+  margin: 18mm 16mm;
+  @bottom-center { content: counter(page); font-size: 9pt; color: #888; }
+}
+@page :first { margin: 0; }
+
+* { box-sizing: border-box; }
+body {
+  font-family: "PingFang TC", "Songti TC", "STHeiti", serif;
+  font-size: 10pt;
+  line-height: 1.5;
+  color: #1a1a1a;
+  margin: 0;
+}
+.cover { height: 100vh; padding: 40mm 20mm; text-align: center;
+         display: block; }
+.cover-thumb { max-width: 90%; max-height: 45vh; object-fit: contain;
+               display: block; margin: 0 auto 8mm auto; }
+.cover h1 { font-size: 24pt; margin: 8mm 0 6mm 0; }
+.cover-meta, .cover-source, .cover-date { font-size: 10pt; color: #444;
+                                          margin: 3mm 0; }
+.toc, .chapter { break-before: page; }
+h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
+.toc h2 { margin-top: 0; }
+.toc a { text-decoration: none; color: #1a1a1a; display: block;
+         padding: 3mm 0; border-bottom: 1px solid #eee; }
+.toc a::after { content: leader(".") target-counter(attr(href), page); }
+.timerange { font-size: 8.5pt; color: #666; margin: 2mm 0 4mm 0; }
+.zh, .en { font-size: 10pt; text-align: justify; }
+.row { display: table; width: 100%; margin-bottom: 7px; }
+.row .zh, .row .en { display: table-cell; width: 50%; vertical-align: top; }
+.en { border-left: 1px solid #ccc; padding-left: 8px; color: #333; }
+.chapter-thumb { width: 480px; margin: 6mm 0 0 0; display: block;
+                 border: 1px solid #ddd; }
+"""
+
+
+def _build_html(summary: Mapping, meta: Mapping,
+                frames: Sequence | None = None) -> str:
+    chapters = list(summary.get("chapters", []) or [])
+    chapter_count = len(chapters)
+
+    prov = str(summary.get("provenance", "") or "")
+    cover_meta = dict(meta)
+    cover_meta["chapter_count"] = chapter_count
+    cover_meta["provenance_label"] = _PROVENANCE_LABELS.get(prov, prov)
+
+    chapter_frames: list[Path] | None = None
+    if frames and len(frames) == chapter_count:
+        chapter_frames = [Path(p) for p in frames]
+
+    parts: list[str] = [
+        "<!DOCTYPE html>",
+        "<html><head><meta charset=\"utf-8\">",
+        f"<style>{_CSS}</style>",
+        "</head><body>",
+    ]
+    parts.append(_render_cover(cover_meta,
+                               chapter_frames[0] if chapter_frames else None))
+    parts.append(_render_toc(chapters))
+    for i, ch in enumerate(chapters):
+        ch2 = dict(ch)
+        if chapter_frames and i < len(chapter_frames):
+            ch2["frame"] = str(chapter_frames[i])
+        parts.append(_render_chapter_pair(ch2))
+    parts.append("</body></html>")
+    return "\n".join(parts)
+
+
+# ── Seam 1：render_pdf ────────────────────────────────────
+
+def render_pdf(summary: Mapping, meta: Mapping,
+               frames: Sequence | None = None,
+               outdir: str | Path | None = None) -> Path:
+    """產出 PDF 並回傳絕對路徑。"""
+    if not meta.get("id"):
+        raise PDFError("meta 缺少必要欄位：id")
+    chapters = list(summary.get("chapters", []) or [])
+    if not chapters:
+        raise PDFError("chapters 不可為空，拒絕產出空白 PDF")
+
+    out_dir = Path(outdir) if outdir is not None else Path.cwd()
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    video_id = str(meta["id"])
+    title = meta.get("title", "untitled") or "untitled"
+    slug = _slugify(title)
+    out_path = (out_dir / f"{video_id}-{slug}.pdf").resolve()
+
+    html_str = _build_html(summary, meta, frames)
+    HTML(string=html_str).write_pdf(str(out_path))
+
+    return out_path
