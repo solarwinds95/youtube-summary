@@ -396,3 +396,25 @@ def test_ensure_pcm_wav_raises_no_audio_track_not_transcribe_error(tmp_path: Pat
     )
     with pytest.raises(NoAudioTrack):
         _ensure_pcm_wav(mp4, tmp_path)
+
+
+@pytest.mark.integration
+def test_transcribe_punct_normalized(tmp_path):
+    from youtube_summary.transcribe import transcribe
+
+    audio = tmp_path / "speech.wav"
+    aiff = audio.with_suffix(".aiff")
+    subprocess.run(
+        ["say", "-v", "Meijia", "很好,我們在公園", "-o", str(aiff)],
+        check=True,
+    )
+    subprocess.run(
+        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1",
+         str(audio)],
+        check=True, capture_output=True,
+    )
+    rows = transcribe(audio, tmp_path)
+    assert len(rows) >= 1
+    joined = " ".join(r["text"] for r in rows)
+    assert "，" in joined
+    assert "," not in joined

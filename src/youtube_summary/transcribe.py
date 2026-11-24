@@ -12,6 +12,7 @@ import subprocess
 from pathlib import Path
 
 from youtube_summary.vtt import to_taiwan
+from youtube_summary.textnorm import normalize_punct
 
 
 class TranscribeError(RuntimeError):
@@ -302,4 +303,7 @@ def transcribe(audio: Path, workdir: Path, segment_sec: int = 600) -> list[dict]
             if r["end"] > total:
                 r["end"] = total
 
+    # 標點正規化：兩側皆為 CJK 的半形標點轉全形（在 to_taiwan 之後）
+    for r in out:
+        r["text"] = normalize_punct(r["text"])
     return out

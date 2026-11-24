@@ -6,6 +6,8 @@ import re
 import shutil
 import subprocess
 
+from youtube_summary.textnorm import normalize_punct
+
 
 __all__ = ["parse_vtt", "pick_source", "to_taiwan"]
 
@@ -303,6 +305,9 @@ def parse_vtt(text: str) -> list[dict]:
     cues = [c for i, c in enumerate(cues) if not _is_credit(c, i)]
     for c in cues:
         c.pop("_lines", None)
+    # 標點正規化：兩側皆為 CJK（含全形括弧/引號邊界）的半形標點轉全形
+    for c in cues:
+        c["text"] = normalize_punct(c["text"])
     return _merge_duplicate_rows(cues)
 
 

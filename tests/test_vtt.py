@@ -491,7 +491,7 @@ def test_credit_position_limit():
     )
     r = parse_vtt(vtt)
     assert len(r) == 3, f"第三個 cue 的署名應保留，got {len(r)}"
-    assert r[2]["text"] == "譯者: 若晨 莊"
+    assert r[2]["text"] == "譯者： 若晨 莊"
 
 
 def test_credit_punct_means_body():
@@ -723,3 +723,12 @@ def test_opencc_missing_raises_runtime_error(monkeypatch):
     )
     with _pytest.raises(RuntimeError):
         vtt.to_taiwan("项目", "zh-CN")
+
+
+def test_parse_vtt_punct_normalized():
+    text = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\n很好,我們在公園\n"
+    result = parse_vtt(text)
+    assert len(result) == 1
+    full = result[0]["text"]
+    assert "，" in full
+    assert "," not in full
