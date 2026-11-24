@@ -11,7 +11,7 @@ from urllib.parse import urlparse
 
 
 DEFAULT_BASE_URL = "http://192.168.88.3:1234"
-DEFAULT_MODEL = "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx"
+DEFAULT_MODEL = "gemma-4-26b-a4b-it-qat"
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
 DEFAULT_TIMEOUT = 60

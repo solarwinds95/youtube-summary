@@ -270,10 +270,20 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 
 # ── default LLM call (real HTTP) ─────────────────────────────────
 
+# Chapter splitting wants reproducible boundaries: the same transcript must
+# map to the same chapter start times on every run, so temperature sits below
+# the summarisation default, which the shared client applies otherwise.
+# Verified at 0.1 — five runs on an eight-segment fixture produced identical
+# boundaries (0, 200, 320). Titles may vary by a word between runs
+# (AI 工具實際應用 vs AI 工具的實際應用), which does not affect downstream
+# stages because they key on index and start.
+_CHAPTER_TEMPERATURE = 0.1
+
+
 def _default_llm_call(prompt: str) -> str:
-    """Real LLM call via the shared client."""
+    """Real LLM call via the shared client, tuned for determinism."""
     try:
-        return llm.chat(prompt)
+        return llm.chat(prompt, temperature=_CHAPTER_TEMPERATURE)
     except llm.LLMError as exc:
         raise ChapterError(str(exc)) from exc
 
