@@ -1,0 +1,237 @@
+"""畫面取樣與視覺描述測試（ticket 07）。"""
+
+from __future__ import annotations
+
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from youtube_summary.frames import (
+    VISUAL_CUES,
+    FrameError,
+    _cue_timestamps,
+    _dense_timestamps,
+    _has_visual_cue,
+    describe_frame,
+    extract_frames,
+    pick_timestamps,
+)
+
+# ── helpers ──────────────────────────────────────────────────────
+
+def _chap(start: float, end: float) -> dict:
+    return {"start": start, "end": end}
+
+TRANSCRIPT_WITH_CUES = [
+    {"start": 0.0, "end": 5.0, "text": "歡迎觀看"},
+    {"start": 10.0, "end": 15.0, "text": "這張圖顯示營收成長"},
+    {"start": 20.0, "end": 25.0, "text": "如圖所示，趨勢向上"},
+    {"start": 30.0, "end": 35.0, "text": "沒有線索"},
+]
+
+TRANSCRIPT_NO_CUES = [
+    {"start": 0.0, "end": 5.0, "text": "普通內容"},
+    {"start": 10.0, "end": 15.0, "text": "更多內容"},
+]
+
+LONG_TEXT = "這是一段用於測試的章節文字，內容足夠長以確保超過五十個字元門檻，這段文字應該有六十個以上的中文字元來確保測試能正常進入預設分支或視覺線索分支而不是短文字密集取樣分支"
+
+
+# ── _has_visual_cue ────────────────────────────────────────────
+
+@pytest.mark.parametrize("text,expected", [
+    ("這張圖很清楚", True),
+    ("你看這裡可以看到趨勢", True),
+    ("如圖所示，營收成長", True),
+    ("畫面中顯示數據", True),
+    ("這裡可以看到詳細資訊", True),
+    ("look at this chart", True),
+    ("as you can see from the graph", True),
+    ("this chart shows revenue", True),
+    ("this graph is clear", True),
+    ("普通內容，無線索", False),
+    ("", False),
+])
+def test_has_visual_cue(text, expected):
+    assert _has_visual_cue(text) is expected
+
+
+# ── pick_timestamps ────────────────────────────────────────────
+
+def test_general_chapter_has_timestamp():
+    """一般章節回傳 ≥ 1 個時間點。"""
+    result = pick_timestamps(_chap(0, 60), "這是一段很長的一般章節內容，用來測試預設分支是否正常運作。這段文字應該超過五十個字元，確保 pick_timestamps 進入預設的中點取樣路徑，而不是視覺線索或短文字分支。")
+    assert len(result) >= 1
+
+
+def test_timestamp_not_start():
+    """時間點不等於 start 本身。"""
+    result = pick_timestamps(_chap(0, 60), LONG_TEXT)
+    assert all(t != 0.0 for t in result)
+
+
+def test_timestamps_within_chapter():
+    """所有時間點都在章節範圍內。"""
+    result = pick_timestamps(_chap(0, 2), "這張圖顯示數據。" + LONG_TEXT)
+    assert all(0.0 <= t <= 2.0 for t in result)
+    # 有視覺線索時應有 ≥ 2 個時間點（clamping 讓邊界值也被採樣進入範圍）
+    assert len(result) >= 2
+
+
+def test_visual_cue_adds_timestamps():
+    """章節文字含視覺線索時回傳 ≥ 2 個時間點。"""
+    result = pick_timestamps(_chap(0, 60), "這張圖顯示營收成長。" + LONG_TEXT)
+    assert len(result) >= 2
+
+
+def test_short_text_get_multiple_timestamps():
+    """章節文字少於 50 字時回傳 ≥ 2 個時間點。"""
+    result = pick_timestamps(_chap(0, 120), "短文")
+    assert len(result) >= 2
+
+
+def test_pick_timestamps_all_within_range():
+    """視覺線索章節的時間點都在範圍內。"""
+    result = pick_timestamps(_chap(5, 55), "如圖所示")
+    assert all(5.0 <= t <= 55.0 for t in result)
+    assert len(result) >= 2
+
+
+def test_pick_timestamps_not_equal_start():
+    """時間點不等於 start。"""
+    result = pick_timestamps(_chap(10, 70), "這張圖")
+    assert all(t != 10.0 for t in result)
+
+
+# ── _cue_timestamps ────────────────────────────────────────────
+
+def test_cue_timestamps_finds_visual_cues():
+    """找出含視覺線索的段落時間。"""
+    chapter = _chap(0, 40)
+    result = _cue_timestamps(chapter, TRANSCRIPT_WITH_CUES)
+    assert len(result) >= 1
+    assert all(0.0 <= t <= 40.0 for t in result)
+
+
+def test_cue_timestamps_no_cues_returns_empty():
+    """無視覺線索時回傳空清單。"""
+    chapter = _chap(0, 40)
+    result = _cue_timestamps(chapter, TRANSCRIPT_NO_CUES)
+    assert result == []
+
+
+def test_cue_timestamps_max_three():
+    """最多 3 個時間點。"""
+    chapter = _chap(0, 100)
+    many_cues = [
+        {"start": float(i * 5), "end": float(i * 5 + 2), "text": "這張圖"}
+        for i in range(20)
+    ]
+    result = _cue_timestamps(chapter, many_cues)
+    assert len(result) <= 3
+
+
+# ── _dense_timestamps ──────────────────────────────────────────
+
+def test_dense_timestamps_within_range():
+    """密集取樣的時間點都在章節範圍內。"""
+    chapter = _chap(0, 100)
+    result = _dense_timestamps(chapter)
+    assert all(0.0 <= t <= 100.0 for t in result)
+
+
+def test_dense_timestamps_not_start():
+    """密集取樣不包含 start 本身。"""
+    chapter = _chap(0, 100)
+    result = _dense_timestamps(chapter)
+    assert 0.0 not in result
+
+
+def test_dense_timestamps_max_n():
+    """最多 max_n 個時間點。"""
+    chapter = _chap(0, 1000)
+    result = _dense_timestamps(chapter, step=30, max_n=5)
+    assert len(result) <= 5
+
+
+def test_dense_timestamps_short_chapter():
+    """短章節可能回傳空清單（由 pick_timestamps 補足）。"""
+    chapter = _chap(0, 10)
+    result = _dense_timestamps(chapter)
+    # start+30 > end，所以沒有取樣點
+    assert result == []
+
+
+# ── extract_frames ─────────────────────────────────────────────
+
+@pytest.fixture(scope="module")
+def test_video(tmp_path_factory):
+    """產一張測試影片供 extract_frames 使用。"""
+    video_path = tmp_path_factory.mktemp("video") / "test.mp4"
+    cmd = [
+        "ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=5:size=640x480",
+        "-pix_fmt", "yuv420p", str(video_path), "-y",
+    ]
+    subprocess.run(cmd, capture_output=True, check=True)
+    return video_path
+
+
+def test_extract_frames_produces_jpg(test_video, tmp_path):
+    """extract_frames 產出可開啟的 JPG。"""
+    outdir = tmp_path / "frames"
+    timestamps = [1.0, 2.0, 3.0]
+    result = extract_frames(Path(test_video), timestamps, outdir)
+    assert len(result) == 3
+    for p in result:
+        assert p.exists()
+        assert p.suffix == ".jpg"
+
+
+# ── describe_frame ─────────────────────────────────────────────
+
+def test_describe_frame_with_mock(tmp_path):
+    """注入假 llm_call，不發網路請求。"""
+    image_path = tmp_path / "test.jpg"
+    image_path.write_bytes(b"\xff\xd8\xff\xe0fake_jpeg")
+
+    calls = []
+
+    def fake_llm_call(img: Path) -> str:
+        calls.append(img)
+        return "這是一張測試圖片"
+
+    result = describe_frame(image_path, llm_call=fake_llm_call)
+    assert result == "這是一張測試圖片"
+    assert len(calls) == 1
+    assert calls[0] == image_path
+
+
+def test_describe_frame_empty_raises(tmp_path):
+    """llm_call 回空字串時拋 FrameError。"""
+    image_path = tmp_path / "test.jpg"
+    image_path.write_bytes(b"\xff\xd8\xff\xe0fake_jpeg")
+
+    def fake_llm_call(img: Path) -> str:
+        return ""
+
+    with pytest.raises(FrameError):
+        describe_frame(image_path, llm_call=fake_llm_call)
+
+
+def test_describe_frame_none_result_raises(tmp_path):
+    """llm_call 回 None 時拋 FrameError。"""
+    image_path = tmp_path / "test.jpg"
+    image_path.write_bytes(b"\xff\xd8\xff\xe0fake_jpeg")
+
+    def fake_llm_call(img: Path) -> str | None:
+        return None  # type: ignore[return-value]
+
+    with pytest.raises(FrameError):
+        describe_frame(image_path, llm_call=fake_llm_call)
+
+def test_visual_cue_detected():
+    """_has_visual_cue 能偵測出視覺線索。"""
+    assert _has_visual_cue("這張圖很清楚") is True
+    assert _has_visual_cue("look at this chart") is True
+
