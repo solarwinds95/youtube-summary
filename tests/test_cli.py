@@ -1,0 +1,533 @@
+"""ticket 10: CLI 串接測試。"""
+
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+
+import pytest
+
+from youtube_summary import cli
+
+from youtube_summary.cli import (
+    CLIError,
+    build_parser,
+)
+
+
+def test_build_parser_has_all_options():
+    parser = build_parser()
+    assert isinstance(parser, argparse.ArgumentParser)
+    for opt in (
+        "output",
+        "force",
+        "yes",
+        "no_frames",
+        "whisper",
+        "lang",
+        "verbose",
+        "format",
+        "stage",
+    ):
+        actions = {a.dest for a in parser._actions}
+        assert opt in actions, f"缺少選項：{opt}"
+
+
+def test_build_parser_default_format_is_md():
+    parser = build_parser()
+    args = parser.parse_args(["https://www.youtube.com/watch?v=jNQXAC9IVRw"])
+    assert args.format == "md"
+
+
+def test_build_parser_default_lang_is_zh_tw():
+    parser = build_parser()
+    args = parser.parse_args(["https://www.youtube.com/watch?v=jNQXAC9IVRw"])
+    assert args.lang == "zh-TW"
+
+
+def test_parse_formats_single():
+    from youtube_summary.cli import parse_formats
+    assert parse_formats("md") == ["md"]
+
+
+def test_parse_formats_multiple():
+    from youtube_summary.cli import parse_formats
+    assert parse_formats("md,pdf,html") == ["md", "pdf", "html"]
+
+
+def test_parse_formats_case_and_spaces():
+    from youtube_summary.cli import parse_formats
+    assert parse_formats("PDF, HTML") == ["md", "pdf", "html"]
+
+
+def test_parse_formats_dedup():
+    from youtube_summary.cli import parse_formats
+    assert parse_formats("md,md") == ["md"]
+
+
+def test_parse_formats_unknown_value():
+    from youtube_summary.cli import parse_formats, CLIError
+    with pytest.raises(CLIError) as exc:
+        parse_formats("md,bogus")
+    assert "bogus" in str(exc.value)
+
+
+def test_parse_formats_empty():
+    from youtube_summary.cli import parse_formats, CLIError
+    with pytest.raises(CLIError):
+        parse_formats("")
+
+
+def test_parse_formats_always_includes_md():
+    from youtube_summary.cli import parse_formats
+    assert parse_formats("pdf") == ["md", "pdf"]
+
+
+def test_check_reuse_existing_no_force(tmp_path, monkeypatch):
+    from youtube_summary.cli import check_reuse
+    (tmp_path / "abc123-title.md").write_text("x")
+    result = check_reuse(tmp_path, "abc123", force=False)
+    assert str(result).endswith("abc123-title.md")
+
+
+def test_check_reuse_existing_with_force(tmp_path):
+    from youtube_summary.cli import check_reuse
+    (tmp_path / "abc123-title.md").write_text("x")
+    assert check_reuse(tmp_path, "abc123", force=True) is None
+
+
+def test_check_reuse_empty_dir(tmp_path):
+    from youtube_summary.cli import check_reuse
+    assert check_reuse(tmp_path, "abc123", force=False) is None
+
+
+def test_check_reuse_missing_dir(tmp_path):
+    from youtube_summary.cli import check_reuse
+    missing = tmp_path / "does-not-exist"
+    assert check_reuse(missing, "abc123", force=False) is None
+
+
+def test_check_duration_over_2h_no_yes():
+    from youtube_summary.cli import check_duration, CLIError
+    with pytest.raises(CLIError) as exc:
+        check_duration(7201, False)
+    assert "7201" in str(exc.value) or "--yes" in str(exc.value)
+
+
+def test_check_duration_exactly_2h_ok():
+    from youtube_summary.cli import check_duration
+    check_duration(7200, False)
+
+
+def test_check_duration_over_2h_with_yes_ok():
+    from youtube_summary.cli import check_duration
+    check_duration(7201, True)
+
+
+def test_check_duration_short_ok():
+    from youtube_summary.cli import check_duration
+    check_duration(300, False)
+
+
+def test_main_help_exits_zero():
+    """--help 必須 SystemExit(0)。"""
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["--help"])
+    assert exc.value.code == 0
+
+
+def test_main_systemexit_from_enforce_escapes(monkeypatch):
+    """enforce_local_only 的 SystemExit 必須穿出 main，不可被吞。"""
+    def fake_enforce(config, output_dir):
+        raise SystemExit("不合規：雲端端點")
+
+    monkeypatch.setattr(cli, "enforce_local_only", fake_enforce)
+    with pytest.raises(SystemExit):
+        cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ"])
+
+
+def test_main_duplicate_returns_zero(monkeypatch, capsys, tmp_path):
+    """已存在且非 --force 時，回 0 且印出路徑。"""
+    existing = tmp_path / "abc-x.md"
+    existing.write_text("# x", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: existing)
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert code == 0
+    assert str(existing) in capsys.readouterr().out
+
+
+def test_main_happy_path_returns_zero(monkeypatch, tmp_path):
+    """正常流程回 0。"""
+    md = tmp_path / "out.md"
+    md.write_text("# x", encoding="utf-8")
+
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)
+    monkeypatch.setattr(
+        cli, "run_pipeline",
+        lambda url, opts, wd: {"md": md, "pdf": None, "html": None},
+    )
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert code == 0
+
+
+def test_main_clierror_records_failure(monkeypatch, tmp_path):
+    """run_pipeline 拋 CLIError 時，回 1 且寫 failures.jsonl。"""
+    def boom(url, opts, wd):
+        raise cli.CLIError("測試錯誤")
+
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)
+    monkeypatch.setattr(cli, "run_pipeline", boom)
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert code == 1
+    fj = tmp_path / "failures.jsonl"
+    assert fj.exists()
+    assert "測試錯誤" in fj.read_text(encoding="utf-8")
+
+
+def test_run_pipeline_no_frames_skips_video(monkeypatch, tmp_path):
+    """no_frames=True 時不可呼叫 fetch_video / extract_frames。"""
+    calls = []
+
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual"}
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a"}])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: calls.append("fetch_video"))
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: calls.append("extract_frames") or [])
+
+    cli.run_pipeline("https://youtu.be/x", {"format": ["md"], "no_frames": True, "lang": "zh-TW"}, tmp_path)
+    assert calls == [], f"no_frames 下不該碰影片：{calls}"
+
+
+def test_run_pipeline_frames_when_enabled(monkeypatch, tmp_path):
+    """no_frames=False 時必須呼叫 fetch_video 與 extract_frames。"""
+    calls = []
+
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual"}
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a"}])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: calls.append("fetch_video") or (tmp_path / "v.mp4"))
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: calls.append("extract_frames") or [])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [5.0])
+
+    cli.run_pipeline("https://youtu.be/x", {"format": ["md"], "no_frames": False, "lang": "zh-TW"}, tmp_path)
+    assert "fetch_video" in calls
+    assert "extract_frames" in calls
+
+
+def test_run_pipeline_md_only(monkeypatch, tmp_path):
+    """預設 format 只回 md。"""
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual"}
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a"}])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: [])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [5.0])
+
+    result = cli.run_pipeline("https://youtu.be/x", {"format": ["md"], "no_frames": True, "lang": "zh-TW"}, tmp_path)
+    assert result["md"] is not None
+    assert result["pdf"] is None
+    assert result["html"] is None
+
+
+def test_run_pipeline_pdf(monkeypatch, tmp_path):
+    """format=["md","pdf"] → pdf 有值。"""
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual"}
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a"}])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
+    monkeypatch.setattr(cli, "render_pdf", lambda *a, **k: tmp_path / "x.pdf")
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: [])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [5.0])
+
+    result = cli.run_pipeline("https://youtu.be/x", {"format": ["md", "pdf"], "no_frames": False, "lang": "zh-TW"}, tmp_path)
+    assert result["pdf"] is not None
+
+
+def test_run_pipeline_html_without_frames(monkeypatch, tmp_path):
+    """HTML 不依賴 frames，no_frames 下仍要產。"""
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual"}
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a"}])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
+    monkeypatch.setattr(cli, "render_html", lambda *a, **k: tmp_path / "x.html")
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: [])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [5.0])
+
+    result = cli.run_pipeline("https://youtu.be/x", {"format": ["md", "html"], "no_frames": True, "lang": "zh-TW"}, tmp_path)
+    assert result["html"] is not None
+
+
+def test_run_pipeline_empty_chapters_raises(monkeypatch, tmp_path):
+    """章節為空 → CLIError。"""
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual"}
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
+
+    with pytest.raises(cli.CLIError):
+        cli.run_pipeline("https://youtu.be/x", {"format": ["md"], "no_frames": True, "lang": "zh-TW"}, tmp_path)
+
+def test_stage_frames_without_md_returns_one(monkeypatch, tmp_path, capsys):
+    """--stage frames 但沒有既有 MD 時，回 1 不自己重跑。"""
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                     "-o", str(tmp_path), "--stage", "frames"])
+    assert code == 1
+    err = capsys.readouterr().err.lower()
+    assert "not found" in err or "找不到" in err
+
+
+def test_stage_frames_with_md_proceeds(monkeypatch, tmp_path):
+    """--stage frames 且已有 MD 時，会继续跑。"""
+    md = tmp_path / "dQw4w9WgXcQ-test.md"
+    md.write_text("# x\n\n## 章節\n### 01. 測試\n內文", encoding="utf-8")
+    called = []
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)  # 不重複使用
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "t", "duration": 100.0})
+    monkeypatch.setattr(cli, "pick_source", lambda m, prefer="auto": {"kind": "manual"})
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a"}])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: md)
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: called.append("video") or (tmp_path / "v.mp4"))
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: called.append("frames") or [])
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                     "-o", str(tmp_path), "--stage", "frames"])
+    assert code == 0
+    assert "video" in called, "frames 階段必須抓影片"
+
+
+def test_stage_default_is_text(monkeypatch, tmp_path):
+    """不給 --stage 時，不可走 frames 分支。"""
+    called = []
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)
+    monkeypatch.setattr(cli, "run_pipeline", lambda url, opts, wd: {"md": tmp_path/"x.md", "pdf": None, "html": None})
+    monkeypatch.setattr(cli, "_run_frames_stage", lambda *a, **k: called.append("frames") or 0)
+
+    cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert called == []
+
+def test_sweep_stale_tmp_removes_old(monkeypatch, tmp_path):
+    """超過 24h 的 .tmp 子目錄被刪。"""
+    import os, time
+    old = tmp_path / ".tmp" / "oldjob"
+    old.mkdir(parents=True)
+    (old / "x.wav").write_text("x")
+    old_time = time.time() - 25 * 3600
+    os.utime(old, (old_time, old_time))
+
+    removed = cli._sweep_stale_tmp(tmp_path)
+    assert removed == 1
+    assert not old.exists()
+
+
+def test_sweep_stale_tmp_keeps_recent(tmp_path):
+    """新建立的 .tmp 不該被刪。"""
+    fresh = tmp_path / ".tmp" / "freshjob"
+    fresh.mkdir(parents=True)
+    removed = cli._sweep_stale_tmp(tmp_path)
+    assert removed == 0
+    assert fresh.exists()
+
+
+def test_sweep_stale_tmp_no_dir(tmp_path):
+    """.tmp 不存在時回 0 不抛錯。"""
+    assert cli._sweep_stale_tmp(tmp_path) == 0
+
+
+def test_check_disk_space_insufficient(monkeypatch, tmp_path):
+    """磁碟不足 → CLIError。"""
+    import collections
+    usage = collections.namedtuple("usage", "total used free")
+    monkeypatch.setattr(cli.shutil, "disk_usage", lambda p: usage(10**12, 10**12, 100 * 1024 * 1024))
+    with pytest.raises(cli.CLIError, match="磁碟空間不足"):
+        cli._check_disk_space(tmp_path, required_mb=5000)
+
+
+def test_check_disk_space_sufficient(tmp_path):
+    """空間夠時不抛錯。"""
+    cli._check_disk_space(tmp_path, required_mb=1)
+
+
+def test_main_cleans_tmp_on_success(monkeypatch, tmp_path):
+    """成功跑完後 .tmp/<id> 不存在。"""
+    md = tmp_path / "out.md"
+    md.write_text("# x", encoding="utf-8")
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)
+    monkeypatch.setattr(cli, "_check_disk_space", lambda p, required_mb=0: None)
+    monkeypatch.setattr(cli, "run_pipeline",
+                        lambda url, opts, wd: __import__("pathlib").Path(wd).mkdir(parents=True, exist_ok=True) or {"md": md, "pdf": None, "html": None})
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert code == 0
+    assert not (tmp_path / ".tmp" / "dQw4w9WgXcQ").exists()
+
+def test_main_sweeps_tmp_on_start(monkeypatch, tmp_path):
+    """main 啟動時會呼叫 _sweep_stale_tmp。"""
+    called = []
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: called.append(1) or 0)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)
+    monkeypatch.setattr(cli, "_check_disk_space", lambda p, required_mb=0: None)
+    monkeypatch.setattr(cli, "run_pipeline", lambda url, opts, wd: {"md": tmp_path/"x.md", "pdf": None, "html": None})
+
+    cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert called == [1], f"sweep 應該被呼叫：{called}"
+
+def test_main_age_restricted_writes_failures(monkeypatch, tmp_path):
+    """年齡限制 → 寫 failures.jsonl 且回 1。"""
+    def boom(url, opts, wd):
+        raise cli.CLIError("影片有年齡限制", kind="age_restricted")
+
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, f: None)
+    monkeypatch.setattr(cli, "_check_disk_space", lambda p, required_mb=0: None)
+    monkeypatch.setattr(cli, "run_pipeline", boom)
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
+    assert code == 1
+    fj = tmp_path / "failures.jsonl"
+    assert fj.exists()
+    line = fj.read_text(encoding="utf-8").strip()
+    import json
+    rec = json.loads(line)
+    assert rec["kind"] == "age_restricted"
+
+def test_acquire_transcript_whisper_flag_forces_whisper(monkeypatch, tmp_path):
+    """whisper=True 時，忽略 source kind，強制走 whisper。"""
+    called = []
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: called.append("audio") or (tmp_path / "a.wav"))
+    monkeypatch.setattr(cli, "transcribe", lambda *a, **k: called.append("transcribe") or [{"start": 0.0, "end": 1.0, "text": "x"}])
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: called.append("subs") or None)
+
+    source = {"kind": "manual"}
+    transcript, provenance = cli.acquire_transcript(source, "url", "zh-TW", tmp_path, True)
+    assert provenance == "whisper"
+    assert "audio" in called and "transcribe" in called
+    assert "subs" not in called
+
+def test_acquire_transcript_manual_uses_subs(monkeypatch, tmp_path):
+    """kind=manual → fetch_subs(auto=False) + parse_vtt。"""
+    seen = {}
+    vtt_content = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhello\n"
+    vtt = tmp_path / "x.vtt"
+    vtt.write_text(vtt_content, encoding="utf-8")
+    monkeypatch.setattr(cli, "fetch_subs", lambda url, lang, auto, outdir: seen.update(auto=auto) or vtt)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [{"start": 1.0, "end": 2.0, "text": "hello"}])
+
+    transcript, provenance = cli.acquire_transcript({"kind": "manual"}, "url", "zh-TW", tmp_path, False)
+    assert provenance == "manual"
+    assert seen["auto"] is False
+    assert len(transcript) == 1
+
+def test_acquire_transcript_auto_passes_auto_true(monkeypatch, tmp_path):
+    """kind=auto → fetch_subs(auto=True)。"""
+    seen = {}
+    monkeypatch.setattr(cli, "fetch_subs", lambda url, lang, auto, outdir: seen.update(auto=auto) or None)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
+    cli.acquire_transcript({"kind": "auto"}, "url", "zh-TW", tmp_path, False)
+    assert seen["auto"] is True
+
+def test_acquire_transcript_description_five_second_grid(monkeypatch, tmp_path):
+    """description 分支：每句 5 秒，起點遞增。"""
+    source = {"kind": "description", "description": "第一句。第二句！第三句？"}
+    transcript, provenance = cli.acquire_transcript(source, "url", "zh-TW", tmp_path, False)
+    assert provenance == "description"
+    assert len(transcript) == 3
+    assert transcript[0] == {"start": 0, "end": 5, "text": "第一句"}
+    assert transcript[1] == {"start": 5, "end": 10, "text": "第二句"}
+    assert transcript[2] == {"start": 10, "end": 15, "text": "第三句"}
+
+def test_acquire_transcript_empty_description_raises(monkeypatch, tmp_path):
+    """空說明欄 → CLIError。"""
+    source = {"kind": "description", "description": "   "}
+    with pytest.raises(cli.CLIError):
+        cli.acquire_transcript(source, "url", "zh-TW", tmp_path, False)
+
+def test_record_failure_writes_five_keys(tmp_path):
+    """record_failure 寫的 JSON 必須有五個鍵。"""
+    import json
+    cli.record_failure(tmp_path, "https://youtu.be/x", "xxxxxxxxxxx", "錯誤訊息", "age_restricted")
+    fj = tmp_path / "failures.jsonl"
+    assert fj.exists()
+    rec = json.loads(fj.read_text(encoding="utf-8").strip())
+    assert set(rec.keys()) == {"url", "video_id", "error", "kind", "timestamp"}
+    assert rec["kind"] == "age_restricted"
+    assert "T" in rec["timestamp"]
+
+def test_record_failure_appends(tmp_path):
+    """第二次呼叫是 append，不是覆寫。"""
+    cli.record_failure(tmp_path, "u1", "v1", "e1", "k1")
+    cli.record_failure(tmp_path, "u2", "v2", "e2", "k2")
+    lines = (tmp_path / "failures.jsonl").read_text(encoding="utf-8").strip().splitlines()
+    assert len(lines) == 2

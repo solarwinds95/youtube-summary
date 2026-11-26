@@ -1,0 +1,406 @@
+"""youtube_summary.cli — 命令列介面。"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sys
+import shutil
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from .local_guard import enforce_local_only
+
+
+class CLIError(RuntimeError):
+    """CLI 層級錯誤。"""
+
+    def __init__(self, message: str, kind: str = "cli") -> None:
+        super().__init__(message)
+        self.kind = kind
+
+
+_VALID_FORMATS = ("md", "pdf", "html")
+
+_REQUIRED_MB = 5000
+_STALE_TMP_HOURS = 24
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="youtube-summary")
+    parser.add_argument("url", help="YouTube 影片網址")
+    parser.add_argument("-o", "--output", dest="output",
+                        help="輸出目錄（預設 /Volumes/Mini_4TB/ai_workspace/youtube_summary）")
+    parser.add_argument("-f", "--force", dest="force", action="store_true",
+                        help="覆蓋已存在的輸出")
+    parser.add_argument("-y", "--yes", dest="yes", action="store_true",
+                        help="對長影片警告跳過確認")
+    parser.add_argument("--no-frames", dest="no_frames", action="store_true",
+                        help="跳過畫面抽樣（只產文字摘要）")
+    parser.add_argument("--whisper", dest="whisper", action="store_true",
+                        help="強制用本地轉錄（忽略現有字幕）")
+    parser.add_argument("--lang", dest="lang", default="zh-TW",
+                        help="偏好的字幕語言（預設 zh-TW）")
+    parser.add_argument("-v", "--verbose", dest="verbose", action="store_true",
+                        help="詳細輸出")
+    parser.add_argument("--format", dest="format", default="md",
+                        help="輸出格式，逗號分隔（預設 md）")
+    parser.add_argument("--stage", dest="stage", choices=["text", "frames"],
+                    default=None,
+                    help="執行階段：text=只產文字摘要（預設）、frames=補完畫面與 PDF")
+    parser.add_argument("--keep-temp", action="store_true",
+                        help="保留中間檔（除錯用）")
+    return parser
+
+
+def parse_formats(raw: str) -> list[str]:
+    """把逗號分隔的格式字串轉為小寫、去重後的清單，md 永遠包含。"""
+    if not raw or not str(raw).strip():
+        raise CLIError("--format 不可為空；合法值：md, pdf, html")
+    parts = [p.strip().lower() for p in str(raw).split(",") if p.strip()]
+    unknown = [p for p in parts if p not in _VALID_FORMATS]
+    if unknown:
+        raise CLIError(
+            f"未知的格式：{', '.join(unknown)}；合法值：md, pdf, html"
+        )
+    seen = set()
+    result: list[str] = []
+    for p in parts:
+        if p not in seen:
+            seen.add(p)
+            result.append(p)
+    if "md" not in seen:
+        result.insert(0, "md")
+    return result
+
+
+
+def _check_disk_space(path: Path, required_mb: int = _REQUIRED_MB) -> None:
+    """磁碟空間不足時抛 CLIError。"""
+    try:
+        free_mb = shutil.disk_usage(path).free // (1024 * 1024)
+    except OSError as exc:
+        raise CLIError(f"無法讀取磁碟空間：{exc}") from exc
+    if free_mb < required_mb:
+        raise CLIError(
+            f"磁碟空間不足：剩 {free_mb}MB，需要 {required_mb}MB"
+        )
+
+
+def _sweep_stale_tmp(output_dir: Path, max_age_hours: float = _STALE_TMP_HOURS) -> int:
+    """刪掉 outdir/.tmp/ 下超過 max_age_hours 的子目錄，回傳刪除數量。"""
+    tmp_root = output_dir / ".tmp"
+    if not tmp_root.is_dir():
+        return 0
+    cutoff = time.time() - max_age_hours * 3600
+    removed = 0
+    for entry in tmp_root.iterdir():
+        try:
+            if entry.is_dir() and entry.stat().st_mtime < cutoff:
+                shutil.rmtree(entry, ignore_errors=True)
+                removed += 1
+        except OSError:
+            continue
+    return removed
+
+
+def check_reuse(outdir, video_id: str, force: bool):
+    """已存在且非 --force → 回既有路徑；否則 None。目錄不存在也回 None。"""
+    outdir = Path(outdir)
+    if not outdir.is_dir():
+        return None
+    pattern = f"{video_id}-*.md"
+    matches = sorted(outdir.glob(pattern))
+    if not force and matches:
+        return matches[0]
+    return None
+
+from .fetch import fetch_audio, fetch_meta, fetch_subs, fetch_video
+from .vtt import parse_vtt, pick_source
+from .transcribe import transcribe
+from .chapters import split_chapters
+from .summarize import summarize_all
+from .frames import extract_frames, pick_timestamps
+from .render_md import render_markdown
+from .render_pdf import render_pdf
+from .render_html import render_html
+
+def check_duration(duration_sec: int, yes_flag: bool) -> None:
+    """超過 2 小時且未設 --yes 就拋 CLIError。"""
+    if duration_sec > 7200 and not yes_flag:
+        raise CLIError(
+            f"影片長度 {duration_sec} 秒超過 2 小時（7200 秒），請加入 --yes 繼續"
+        )
+
+
+def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> None:
+    """append 一行 JSON 到 <outdir>/failures.jsonl。"""
+    outdir = Path(outdir)
+    outdir.mkdir(parents=True, exist_ok=True)
+    entry = {
+        "url": url,
+        "video_id": video_id,
+        "error": error,
+        "kind": kind,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    }
+    with (outdir / "failures.jsonl").open("a", encoding="utf-8") as f:
+        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
+    """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。
+
+    description 分支的切段規則：
+      1. 按句末標點切句：。！？！!?.
+      2. 每句一段，給遞增的假時間軸，每段固定 5 秒：
+         第 1 句 0–5、第 2 句 5–10，……
+      3. 最後一段的 end = 段數 × 5
+      4. 空說明欄 → 拋 CLIError（不可回空 transcript）
+      5. 說明欄沒有真實時間軸，假時間軸是為了讓下游運作
+    """
+    if whisper:
+        audio = fetch_audio(url, Path(workdir))
+        transcript = transcribe(audio, Path(workdir))
+        return transcript, "whisper"
+
+    kind = source.get("kind")
+    if kind in ("manual", "auto"):
+        vtt_path = fetch_subs(url, lang, auto=(kind == "auto"), outdir=Path(workdir))
+        text = vtt_path.read_text(encoding="utf-8") if vtt_path else ""
+        transcript = parse_vtt(text)
+        return transcript, kind
+
+    if kind == "description":
+        description = source.get("description") or ""
+        if not description.strip():
+            raise CLIError("說明欄為空，無法產生逐字稿")
+        sentences = re.split(r"[。！？!?.]", description)
+        sentences = [s.strip() for s in sentences if s.strip()]
+        transcript = []
+        for i, sentence in enumerate(sentences):
+            start = i * 5
+            end = (i + 1) * 5
+            transcript.append({"start": start, "end": end, "text": sentence})
+        return transcript, "description"
+
+    if kind == "whisper":
+        audio = fetch_audio(url, Path(workdir))
+        transcript = transcribe(audio, Path(workdir))
+        return transcript, "whisper"
+
+    raise CLIError(f"不支援的字幕來源：{kind}")
+
+
+def run_pipeline(url: str, opts, workdir) -> dict:
+    """從 fetch_meta 到產出的完整流程。
+
+    回 {"md": Path, "pdf": Path|None, "html": Path|None}。
+    md 永遠產；--no-frames 不呼叫 extract_frames（但 HTML 仍產）；
+    章節為空 → CLIError。
+    """
+    workdir = Path(workdir)
+    workdir.mkdir(parents=True, exist_ok=True)
+
+    def opt(key, default=None):
+        if isinstance(opts, dict):
+            return opts.get(key, default)
+        return getattr(opts, key, default)
+
+    meta = fetch_meta(url)
+    duration_sec = int(meta.get("duration", 0) or 0)
+
+    check_duration(duration_sec, opt("yes", False))
+
+    source = pick_source(meta, prefer=opt("lang", "zh-TW"))
+    transcript, _provenance = acquire_transcript(
+        source, url, opt("lang", "zh-TW"), workdir, opt("whisper", False)
+    )
+
+    chapters = split_chapters(meta, transcript)
+    if not chapters:
+        raise CLIError("章節為空，無法產出摘要")
+
+    summary, _ = summarize_all(chapters, meta, opt("lang", "zh-TW"))
+
+    raw_formats = opt("format", ["md"])
+    if isinstance(raw_formats, str):
+        formats = parse_formats(raw_formats)
+    else:
+        formats = list(raw_formats)
+
+    no_frames = opt("no_frames", False)
+    results: dict = {"md": None, "pdf": None, "html": None}
+
+    # md 永遠產
+    results["md"] = render_markdown(summary, meta, outdir=workdir)
+
+    # 抓影片並擷取幀（除非 no-frames）
+    video_path = None
+    frames = None
+    if not no_frames:
+        video_path = fetch_video(url, workdir)
+        timestamps_all: list[float] = []
+        for chapter in chapters:
+            chapter_text = chapter.get("text", "") if isinstance(chapter, dict) else ""
+            ts = pick_timestamps(chapter, chapter_text)
+            timestamps_all.extend(ts)
+        frames = extract_frames(video_path, timestamps_all, workdir)
+
+    if "pdf" in formats:
+        results["pdf"] = render_pdf(summary, meta, frames=frames, outdir=workdir)
+    if "html" in formats:
+        results["html"] = render_html(summary, meta, frames=frames, outdir=workdir)
+
+    return results
+
+
+def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
+    """frames 階段：找既有 MD，補完畫面與 PDF/HTML。
+    
+    找不到 MD → 回 1（不重跑完整流程）。
+    """
+    output_dir = Path(output_dir)
+    
+    # 找 <output_dir>/<video_id>-*.md
+    pattern = f"{video_id}-*.md"
+    matches = sorted(output_dir.glob(pattern))
+    
+    if not matches:
+        print(f"錯誤：找不到 {video_id}-*.md（{output_dir}）", file=sys.stderr)
+        print("frames 階段需要既有文字摘要，請先執行完整流程。", file=sys.stderr)
+        return 1
+    
+    md_path = matches[0]
+    
+    # 讀取 MD，重新 split_chapters
+    md_content = md_path.read_text(encoding="utf-8")
+    
+    # 從 MD 提取章節資訊（簡單解析 ## 章節 區塊）
+    # 由於 MD 裡沒有 structured 資料，我們需要重新跑前段流程來取得 chapters
+    # 但為了簡化，這裡只做後段：抽幀 + describe_frame + 重寫 MD
+    
+    # 先重新跑前段取得必要資料
+    meta = fetch_meta(url)
+    
+    source = pick_source(meta, prefer=opts.get("lang", "zh-TW"))
+    transcript, _provenance = acquire_transcript(
+        source, url, opts.get("lang", "zh-TW"), output_dir, opts.get("whisper", False)
+    )
+    
+    chapters = split_chapters(meta, transcript)
+    if not chapters:
+        print("錯誤：章節為空", file=sys.stderr)
+        return 1
+    
+    summary, _ = summarize_all(chapters, meta, opts.get("lang", "zh-TW"))
+    
+    # 抽幀
+    video_path = fetch_video(url, output_dir)
+    timestamps_all: list[float] = []
+    for chapter in chapters:
+        chapter_text = chapter.get("text", "") if isinstance(chapter, dict) else ""
+        ts = pick_timestamps(chapter, chapter_text)
+        timestamps_all.extend(ts)
+    frames = extract_frames(video_path, timestamps_all, output_dir)
+    
+    # 重寫 MD（帶圖片）
+    results: dict = {"md": None, "pdf": None, "html": None}
+    results["md"] = render_markdown(summary, meta, frames=frames, outdir=output_dir)
+    
+    # 依 --format 產 PDF/HTML
+    raw_formats = opts.get("format", ["md"])
+    if isinstance(raw_formats, str):
+        formats = parse_formats(raw_formats)
+    else:
+        formats = list(raw_formats)
+    
+    if "pdf" in formats:
+        results["pdf"] = render_pdf(summary, meta, frames=frames, outdir=output_dir)
+    if "html" in formats:
+        results["html"] = render_html(summary, meta, frames=frames, outdir=output_dir)
+    
+    print(f"輸出：{results['md']}")
+    if results.get("pdf"):
+        print(f"PDF：{results['pdf']}")
+    if results.get("html"):
+        print(f"HTML：{results['html']}")
+    
+    return 0
+
+
+def main(argv=None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    output_dir = args.output or "/Volumes/Mini_4TB/ai_workspace/youtube_summary"
+
+    # enforce_local_only 不可包在 try/except Exception 裡，
+    # 讓 SystemExit 穿透出去
+    config = {
+        "providers": [{"baseUrl": "http://127.0.0.1:1234/v1"}],
+        "model": {"fallbacks": []},
+    }
+    enforce_local_only(config, output_dir)
+
+    # 層 3：啟動時掃掉殘留 .tmp
+    _sweep_stale_tmp(Path(output_dir))
+
+    # 從 URL 提取 video_id
+    m = re.search(r"(?:v=|/)([0-9A-Za-z_-]{11})", args.url)
+    video_id = m.group(1) if m else "unknown"
+
+    # 重複檢查
+    existing = check_reuse(output_dir, video_id, args.force)
+    if existing:
+        print(f"已存在：{existing}")
+        return 0
+
+    opts = {
+        "format": parse_formats(args.format),
+        "no_frames": args.no_frames,
+        "force": args.force,
+        "yes": args.yes,
+        "whisper": args.whisper,
+        "lang": args.lang,
+    }
+
+    # 層 4：磁碟空間檢查（用 output_dir 的 parent，因為 output_dir 可能不存在）
+    _check_disk_space(output_dir, required_mb=_REQUIRED_MB)
+
+    # 層 1：中間檔寫進 .tmp/<video_id>
+    tmp_root = Path(output_dir) / ".tmp" / video_id
+    keep_temp = args.keep_temp
+
+    if args.stage == "frames":
+        return _run_frames_stage(args.url, output_dir, video_id, opts)
+
+    # 預設：text 階段（全流程）
+    try:
+        result = run_pipeline(args.url, opts, tmp_root)
+    except CLIError as e:
+        record_failure(output_dir, args.url, video_id, str(e), e.kind)
+        return 1
+    except Exception as e:
+        record_failure(output_dir, args.url, video_id, str(e), "unknown")
+        return 1
+    finally:
+        # 層 2：成功後清理 tmp dir（除非 --keep-temp）
+        if not keep_temp:
+            shutil.rmtree(tmp_root, ignore_errors=True)
+
+    # 層 5：保留時印出大小
+    if keep_temp and tmp_root.exists():
+        size_mb = sum(f.stat().st_size for f in tmp_root.rglob("*") if f.is_file()) // (1024*1024)
+        print(f"保留中間檔於 {tmp_root}（{size_mb}MB）", file=sys.stderr)
+
+    print(f"輸出：{result['md']}")
+    if result.get("pdf"):
+        print(f"PDF：{result['pdf']}")
+    if result.get("html"):
+        print(f"HTML：{result['html']}")
+    return 0
+
