@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from youtube_summary.fetch import fetch_audio, fetch_meta, fetch_subs, fetch_video, FetchError
+from youtube_summary.fetch import fetch_audio, fetch_meta, fetch_subs, fetch_video, FetchError, _check_url_hostname
 
 
 def test_fetch_meta_parses_json(monkeypatch):
@@ -15,7 +15,7 @@ def test_fetch_meta_parses_json(monkeypatch):
     def fake_run(args, **kw):
         return subprocess.CompletedProcess(args, 0, stdout=payload, stderr="")
     monkeypatch.setattr(subprocess, "run", fake_run)
-    meta = fetch_meta("https://example.com/v")
+    meta = fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert meta["title"] == "Zoo"
     assert meta["duration"] == 19
 
@@ -29,7 +29,7 @@ def test_fetch_meta_passes_expected_args(monkeypatch):
         captured["kw"] = kw
         return subprocess.CompletedProcess(args, 0, stdout='{"title":"x"}', stderr="")
     monkeypatch.setattr(subprocess, "run", fake_run)
-    fetch_meta("https://example.com/v")
+    fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
     # Must contain --dump-single-json
     combined_args = " ".join(captured["args"])
@@ -62,7 +62,7 @@ def test_fetch_subs_missing_returns_none(monkeypatch):
     def fake_run(args, **kw):
         return subprocess.CompletedProcess(args, 1, stdout="", stderr="unavailable captions")
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = fetch_subs("https://example.com/v", "zz", False, Path("/tmp"))
+    result = fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "zz", False, Path("/tmp"))
     assert result is None
 
 
@@ -71,7 +71,7 @@ def test_fetch_subs_returns_newly_written_file(monkeypatch, tmp_path):
     monkeypatch.setattr(
         subprocess, "run", _fake_ytdlp_writing({"name": "abc123.en.vtt"})
     )
-    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    got = fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
     assert got is not None
     assert got.name == "abc123.en.vtt"
     assert got.parent == tmp_path
@@ -89,7 +89,7 @@ def test_fetch_subs_prefers_requested_language(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake)
-    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    got = fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
     assert got is not None and got.name == "abc123.en.vtt"
 
 
@@ -102,7 +102,7 @@ def test_fetch_subs_ignores_stale_files_in_outdir(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    assert fetch_subs("https://example.com/v", "zz", False, tmp_path) is None
+    assert fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "zz", False, tmp_path) is None
 
 @pytest.mark.parametrize(
     "stderr",
@@ -124,7 +124,7 @@ def test_fetch_subs_returns_none_for_every_missing_track_wording(monkeypatch, st
         return subprocess.CompletedProcess(args, 1, stdout="", stderr=stderr)
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    assert fetch_subs("https://example.com/v", "zz", False, tmp_path) is None
+    assert fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "zz", False, tmp_path) is None
 
 
 def test_fetch_subs_still_raises_for_real_failures(monkeypatch, tmp_path):
@@ -136,7 +136,7 @@ def test_fetch_subs_still_raises_for_real_failures(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError) as exc:
-        fetch_subs("https://example.com/v", "en", False, tmp_path)
+        fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
     assert exc.value.kind == "age_restricted"
 
 
@@ -151,7 +151,7 @@ def test_fetch_meta_sets_a_timeout(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout='{"title": "x"}', stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    fetch_meta("https://example.com/v")
+    fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert captured["kw"].get("timeout") is not None, "subprocess.run 缺 timeout"
     assert captured["kw"]["timeout"] > 0
 
@@ -168,7 +168,7 @@ def test_fetch_video_limits_resolution(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout=str(produced), stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    path = fetch_video("https://example.com/v", tmp_path, max_height=480)
+    path = fetch_video("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path, max_height=480)
     assert path.exists()
     flat = " ".join(str(a) for a in captured["args"])
     assert "height<=" in flat, f"沒有解析度限制: {flat}"
@@ -180,7 +180,7 @@ def test_missing_tool_exits_with_message(monkeypatch, capsys):
     """缺 yt-dlp 或 ffmpeg 時要明確報錯並 SystemExit。"""
     monkeypatch.setattr(shutil, "which", lambda name: None)
     with pytest.raises(SystemExit):
-        fetch_meta("https://example.com/v")
+        fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     err = capsys.readouterr().err
     assert "yt-dlp" in err or "ffmpeg" in err
 
@@ -192,7 +192,7 @@ def test_fetch_subs_timeout_raises_network_error(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError) as exc:
-        fetch_subs("https://example.com/v", "en", False, tmp_path)
+        fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
     assert exc.value.kind == "network"
 
 
@@ -212,7 +212,7 @@ def test_fetch_audio_reexecodes_to_separate_file(monkeypatch, tmp_path):
         return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    result = fetch_audio("https://example.com/v", tmp_path)
+    result = fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
 
     assert result.exists()
     assert result != downloaded, "ffmpeg 不可原地覆寫輸入檔"
@@ -254,7 +254,7 @@ def test_fetch_audio_ffmpeg_timeout_raises(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError):
-        fetch_audio("https://example.com/v", tmp_path)
+        fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
 
 
 def test_reported_path_ignores_non_path_lines(monkeypatch, tmp_path):
@@ -281,7 +281,7 @@ def test_fetch_meta_maps_ytdlp_id_to_video_id(monkeypatch):
         return subprocess.CompletedProcess(args, 0, stdout=payload, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    meta = fetch_meta("https://example.com/v")
+    meta = fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert meta["video_id"] == "abc123", f"video_id 應為 abc123，得到 {meta['video_id']!r}"
 
 
@@ -292,7 +292,7 @@ def test_fetch_meta_invalid_json_raises_fetch_error(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError):
-        fetch_meta("https://example.com/v")
+        fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
 
 
 def test_fetch_meta_provides_all_advertised_keys(monkeypatch):
@@ -303,7 +303,7 @@ def test_fetch_meta_provides_all_advertised_keys(monkeypatch):
         return subprocess.CompletedProcess(args, 0, stdout=payload, stderr="")
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    meta = fetch_meta("https://example.com/v")
+    meta = fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     for key in (
         "title", "duration", "channel", "video_id", "chapters",
         "subtitles", "automatic_captions", "description",
@@ -332,7 +332,7 @@ def test_fetch_subs_handles_in_place_rewrite(monkeypatch, tmp_path):
     monkeypatch.setattr(
         subprocess, "run", _fake_ytdlp_writing({"name": "vid.en.vtt"}, "新內容")
     )
-    got = fetch_subs("https://example.com/v", "en", False, tmp_path)
+    got = fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
     assert got is not None, "同名重寫被誤判成沒有字幕"
     assert got.read_text() == "新內容"
 
@@ -358,7 +358,7 @@ def test_fetch_subs_concurrent_calls_do_not_cross_files(monkeypatch, tmp_path):
     results = {}
 
     def worker(name):
-        results[name] = fetch_subs("https://example.com/v", "en", False, tmp_path)
+        results[name] = fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
 
     threads = [threading.Thread(target=worker, args=(n,)) for n in ("A", "B")]
     for t in threads:
@@ -380,7 +380,7 @@ def test_fetch_subs_failure_leaves_no_job_dir(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake)
     with pytest.raises(FetchError):
-        fetch_subs("https://example.com/v", "en", False, tmp_path)
+        fetch_subs("https://www.youtube.com/watch?v=dQw4w9WgXcQ", "en", False, tmp_path)
     leftovers = [p for p in tmp_path.iterdir() if p.is_dir()]
     assert leftovers == [], f"留下暫存目錄: {leftovers}"
 
@@ -395,7 +395,7 @@ def test_isolated_dir_cleaned_up_when_build_args_raises(tmp_path):
         raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError):
-        _run_in_isolated_dir("https://example.com/v", tmp_path, boom, "test")
+        _run_in_isolated_dir("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path, boom, "test")
     leftovers = [p.name for p in tmp_path.iterdir() if p.is_dir()]
     assert leftovers == [], f"洩漏暫存目錄: {leftovers}"
 
@@ -443,7 +443,7 @@ def test_ffmpeg_failure_is_not_classified_as_no_audio(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError) as exc:
-        fetch_audio("https://example.com/v", tmp_path)
+        fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
     assert exc.value.kind != "no_audio", "轉碼失敗不該歸為沒有音訊串流"
 
 
@@ -464,7 +464,7 @@ def test_run_ytdlp_timeout_names_the_operation(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError) as exc:
-        fetch_meta("https://example.com/v")
+        fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert "metadata" in str(exc.value), f"訊息未指出操作: {exc.value}"
 
 
@@ -477,26 +477,12 @@ def test_fetch_meta_age_restricted(monkeypatch):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     with pytest.raises(FetchError) as exc:
-        fetch_meta("https://example.com/v")
+        fetch_meta("https://www.youtube.com/watch?v=dQw4w9WgXcQ")
     assert exc.value.kind == "age_restricted"
 # S1: URL hostname whitelist tests
-ALLOWED_URL_HOSTS = frozenset({"example.com", "youtube.com"})
-
-def _check_url_hostname(url: str) -> bool:
-    """Check if URL hostname exactly matches ALLOWED_URL_HOSTS."""
-    try:
-        import urllib.parse
-        parsed = urllib.parse.urlparse(str(url))
-        hostname = parsed.hostname
-        if hostname is None:
-            return False
-        return hostname.lower() in ALLOWED_URL_HOSTS
-    except ValueError:
-        return False
-
 def test_fetch_meta_hostname_whitelist_pass():
     """S1: URL hostname must exactly match ALLOWED_URL_HOSTS."""
-    assert _check_url_hostname("https://example.com/v") == True
+    assert _check_url_hostname("https://www.youtube.com/watch?v=dQw4w9WgXcQ") == True
     assert _check_url_hostname("https://youtube.com/v") == True
 
 def test_fetch_meta_hostname_whitelist_fail():
@@ -651,7 +637,7 @@ def test_fetch_audio_original_unlink_after_ffmpeg_success(monkeypatch, tmp_path)
     monkeypatch.setattr(subprocess, "run", fake_run)
     from youtube_summary.fetch import fetch_audio
 
-    result = fetch_audio("https://example.com/v", tmp_path)
+    result = fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
 
     # Verify result exists (the new 16k file)
     assert result.exists()
@@ -688,7 +674,7 @@ def test_fetch_audio_original_preserved_on_ffmpeg_failure(monkeypatch, tmp_path)
     from youtube_summary.fetch import fetch_audio
 
     try:
-        result = fetch_audio("https://example.com/v", tmp_path)
+        result = fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
     except Exception:
         pass  # Expected to fail
 
@@ -713,7 +699,7 @@ def test_fetch_audio_ffmpeg_timeout_raises_network_error(monkeypatch, tmp_path):
     from youtube_summary.fetch import fetch_audio
 
     try:
-        result = fetch_audio("https://example.com/v", tmp_path)
+        result = fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
         assert False, "Should have raised FetchError"
     except Exception:
         pass  # Expected
@@ -1152,3 +1138,35 @@ def test_run_in_isolated_dir_provides_job_dir_to_build_args(tmp_path):
     assert "job" in seen, "build_args was never called"
     assert seen["is_inside"], "job dir must be inside outdir"
     assert seen["differs_from_outdir"], "job dir must not be outdir itself"
+
+# S3: URL allow-list enforcement at fetch entry points
+def test_fetch_meta_rejects_non_youtube_url():
+    """非 YouTube URL 直接 FetchError，不叫 yt-dlp。"""
+    with pytest.raises(FetchError) as exc:
+        fetch_meta("https://evil.com/malware.mp4")
+    assert "invalid_url" in str(exc.value) or getattr(exc.value, "kind", "") == "invalid_url"
+
+
+def test_fetch_audio_rejects_non_youtube_url(tmp_path):
+    with pytest.raises(FetchError):
+        fetch_audio("https://evil.com/x", tmp_path)
+
+
+def test_fetch_video_rejects_non_youtube_url(tmp_path):
+    with pytest.raises(FetchError):
+        fetch_video("https://evil.com/x", tmp_path)
+
+
+def test_fetch_subs_rejects_non_youtube_url(tmp_path):
+    with pytest.raises(FetchError):
+        fetch_subs("https://evil.com/x", "en", False, tmp_path)
+
+
+def test_youtube_urls_still_accepted():
+    """白名单内的 URL 不应被 _require_allowed_url 拒绝。"""
+    from youtube_summary.fetch import _require_allowed_url
+    for u in ("https://www.youtube.com/watch?v=x",
+              "https://youtu.be/x",
+              "https://m.youtube.com/watch?v=x",
+              "https://music.youtube.com/watch?v=x"):
+        _require_allowed_url(u)   # 不抛错就是通过

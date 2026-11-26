@@ -39,14 +39,7 @@ def _check_tools() -> None:
 
 # ── error classification ────────────────────────────────────
 
-class FetchError(Exception):
-    """Raised when a fetch operation fails, classified by kind."""
-
-    def __init__(self, kind: str, message: str):
-        self.kind = kind
-        self.message = message
-        super().__init__(f"[{kind}] {message}")
-
+from .errors import FetchError
 
 # ── stderr → kind ────────────────────────────────────────────
 
@@ -64,6 +57,32 @@ def _check_url_hostname(url: str) -> bool:
     if hostname is None:
         return False
     return hostname in ALLOWED_URL_HOSTS
+
+
+# ── URL allow-list enforcement ────────────────────────────────
+
+MAX_AUDIO_BYTES = 500 * 1024 * 1024   # 500MB，對齊 --max-filesize
+MAX_VIDEO_BYTES = 200 * 1024 * 1024   # 200MB，低清視頻
+
+
+def _require_allowed_url(url: str) -> None:
+    """Raise FetchError(kind="invalid_url") when the host is not whitelisted."""
+    if not _check_url_hostname(url):
+        raise FetchError(
+            "invalid_url",
+            f"只接受 YouTube 網址，收到：{url}",
+        )
+
+
+def _check_size(path: Path, limit: int, kind_label: str) -> None:
+    """Raise FetchError(kind="too_large") when the file exceeds limit."""
+    size = path.stat().st_size
+    if size > limit:
+        raise FetchError(
+            "too_large",
+            f"下載檔過大：{size // (1024*1024)}MB > {limit // (1024*1024)}MB",
+        )
+
 
 def _classify_error(stdout: str, stderr: str = "") -> str:
     """Map yt-dlp output keywords to FetchError kind."""
@@ -93,6 +112,7 @@ def _classify_error(stdout: str, stderr: str = "") -> str:
 def fetch_meta(url: str) -> dict:
     """Fetch video metadata as dict via yt-dlp --dump-single-json."""
     _check_tools()
+    _require_allowed_url(url)
     result = _run_ytdlp(
         ["yt-dlp", "--dump-single-json", "--no-warnings", url],
         err_kind="metadata",
@@ -212,6 +232,7 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
     its own subdirectory, so whatever .vtt is there is unambiguously ours.
     """
     _check_tools()
+    _require_allowed_url(url)
 
     def build(job_dir: Path) -> list[str]:
         return [
@@ -256,75 +277,103 @@ def fetch_subs(url: str, lang: str, auto: bool, outdir: Path) -> Path | None:
 def fetch_audio(url: str, outdir: Path) -> Path:
     """Best quality audio, re-encoded to 16 kHz mono WAV for whisper."""
     _check_tools()
+    _require_allowed_url(url)
     outdir.mkdir(parents=True, exist_ok=True)
-    args = [
-        "yt-dlp",
-        "-x",
-        "--audio-format", "wav",
-        "-f", "bestaudio",
-        "--max-filesize", "500M",
-        "--no-warnings",
-        "-o", str(outdir / "%(id)s.%(ext)s"),
-        "--print", "after_move:filepath",
-        url,
-    ]
-    result = _run_ytdlp(args, err_kind="audio")
-    # max-filesize can return rc=0 but fail in stdout
-    if result.returncode != 0 or "file is larger than max-filesize" in result.stdout.lower():
-        kind = _classify_error(result.stdout, result.stderr)
-        raise FetchError(kind, result.stderr.strip() or result.stdout.strip() or "yt-dlp audio fetch failed")
-
-    downloaded = _reported_path(result.stdout, outdir)
-    if downloaded is None:
-        raise FetchError("no_audio", "yt-dlp did not report an audio file")
-
-    target = downloaded.with_name(downloaded.stem + "_16k.wav")
+    before = set(outdir.iterdir())
+    downloaded: Path | None = None
     try:
-        ff = subprocess.run(
-            [
-                "ffmpeg", "-i", str(downloaded),
-                "-ar", "16000", "-ac", "1",
-                "-y", str(target),
-            ],
-            capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT,
-        )
-    except subprocess.TimeoutExpired as exc:
-        raise FetchError("unknown", "ffmpeg timed out during re-encode") from exc
+        args = [
+            "yt-dlp",
+            "-x",
+            "--audio-format", "wav",
+            "-f", "bestaudio",
+            "--max-filesize", "500M",
+            "--no-warnings",
+            "-o", str(outdir / "%(id)s.%(ext)s"),
+            "--print", "after_move:filepath",
+            url,
+        ]
+        result = _run_ytdlp(args, err_kind="audio")
+        # max-filesize can return rc=0 but fail in stdout
+        if result.returncode != 0 or "file is larger than max-filesize" in result.stdout.lower():
+            kind = _classify_error(result.stdout, result.stderr)
+            raise FetchError(kind, result.stderr.strip() or result.stdout.strip() or "yt-dlp audio fetch failed")
 
-    if ff.returncode != 0:
-        raise FetchError("unknown", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
+        downloaded = _reported_path(result.stdout, outdir)
+        if downloaded is None:
+            raise FetchError("no_audio", "yt-dlp did not report an audio file")
 
-    if not target.exists() or target.stat().st_size == 0:
-        raise FetchError("unknown", f"ffmpeg output empty: {target}")
+        target = downloaded.with_name(downloaded.stem + "_16k.wav")
+        try:
+            ff = subprocess.run(
+                [
+                    "ffmpeg", "-i", str(downloaded),
+                    "-ar", "16000", "-ac", "1",
+                    "-y", str(target),
+                ],
+                capture_output=True, text=True, timeout=_SUBPROCESS_TIMEOUT,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise FetchError("unknown", "ffmpeg timed out during re-encode") from exc
 
-    downloaded.unlink(missing_ok=True)
-    return target
+        if ff.returncode != 0:
+            raise FetchError("unknown", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
 
+        if not target.exists() or target.stat().st_size == 0:
+            raise FetchError("unknown", f"ffmpeg output empty: {target}")
+
+        _check_size(target, MAX_AUDIO_BYTES, "audio")
+
+        downloaded.unlink(missing_ok=True)
+        return target
+    except Exception:
+        for f in set(outdir.iterdir()) - before:
+            # 保留原始下載檔：ffmpeg 階段失敗時把它當證據留下（S5）
+            if downloaded is not None and f == downloaded:
+                continue
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        raise
 
 def fetch_video(url: str, outdir: Path, max_height: int = 480) -> Path:
     """Low-resolution mp4, used only for frame extraction."""
     _check_tools()
+    _require_allowed_url(url)
     outdir.mkdir(parents=True, exist_ok=True)
-    # Low-res mp4 format chain
-    format_chain = [
-        f"best[height<={max_height}][ext=mp4]",
-        "best[ext=mp4]",
-    ]
-    args = [
-        "yt-dlp",
-        "-f", "/".join(format_chain),
-        "--max-filesize", "200M",
-        "--no-warnings",
-        "-o", str(outdir / "%(id)s.%(ext)s"),
-        "--print", "after_move:filepath",
-        url,
-    ]
-    result = _run_ytdlp(args, err_kind="video")
-    if result.returncode != 0 or "file is larger than max-filesize" in result.stdout.lower():
-        kind = _classify_error(result.stdout, result.stderr)
-        raise FetchError(kind, result.stderr.strip() or result.stdout.strip() or "yt-dlp video fetch failed")
+    before = set(outdir.iterdir())
+    try:
+        # Low-res mp4 format chain
+        format_chain = [
+            f"best[height<={max_height}][ext=mp4]",
+            "best[ext=mp4]",
+        ]
+        args = [
+            "yt-dlp",
+            "-f", "/".join(format_chain),
+            "--max-filesize", "200M",
+            "--no-warnings",
+            "-o", str(outdir / "%(id)s.%(ext)s"),
+            "--print", "after_move:filepath",
+            url,
+        ]
+        result = _run_ytdlp(args, err_kind="video")
+        if result.returncode != 0 or "file is larger than max-filesize" in result.stdout.lower():
+            kind = _classify_error(result.stdout, result.stderr)
+            raise FetchError(kind, result.stderr.strip() or result.stdout.strip() or "yt-dlp video fetch failed")
 
-    downloaded = _reported_path(result.stdout, outdir)
-    if downloaded is None:
-        raise FetchError("unknown", "yt-dlp did not report a video file")
-    return downloaded
+        downloaded = _reported_path(result.stdout, outdir)
+        if downloaded is None:
+            raise FetchError("unknown", "yt-dlp did not report a video file")
+
+        _check_size(downloaded, MAX_VIDEO_BYTES, "video")
+        return downloaded
+    except Exception:
+        for f in set(outdir.iterdir()) - before:
+            try:
+                f.unlink()
+            except OSError:
+                pass
+        raise
+
