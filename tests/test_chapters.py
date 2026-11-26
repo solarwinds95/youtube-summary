@@ -351,3 +351,40 @@ def test_convert_official_filters_untitled():
     assert len(result) == 1
     assert result[0]["title"] == "Real Chapter"
     assert "<" not in result[0]["title"]
+
+
+def test_official_chapter_uses_midpoint_for_index():
+    """官方章節時間落在字幕段之間時，用中點對應，不產生零長度章節。"""
+    from youtube_summary.chapters import split_chapters
+    meta = {"title": "t", "chapters": [
+        {"start_time": 0, "end_time": 5, "title": "Intro"},
+        {"start_time": 5, "end_time": 17, "title": "Main"},
+        {"start_time": 17, "end_time": 19, "title": "End"}]}
+    transcript = [
+        {"start": 1.2,   "end": 3.36,   "text": "intro words"},
+        {"start": 5.318, "end": 12.616, "text": "main words"},
+        {"start": 16.881,"end": 18.881, "text": "end words"}]
+    ch = split_chapters(meta, transcript, llm_call=lambda p: "[]")
+    assert len(ch) == 3
+    for c in ch:
+        assert c["end"] > c["start"], f"{c['title']} 零長度: {c}"
+        assert c["text"].strip(), f"{c['title']} text 為空"
+
+
+def test_official_chapter_text_not_shifted():
+    """每章 text 必須屬於它自己的時段，不可吃掉下一章的內容。"""
+    from youtube_summary.chapters import split_chapters
+    meta = {"title": "t", "chapters": [
+        {"start_time": 0, "end_time": 5, "title": "A"},
+        {"start_time": 5, "end_time": 17, "title": "B"},
+        {"start_time": 17, "end_time": 19, "title": "C"}]}
+    transcript = [
+        {"start": 1.2,   "end": 3.36,   "text": "aaa"},
+        {"start": 5.318, "end": 12.616, "text": "bbb"},
+        {"start": 16.881,"end": 18.881, "text": "ccc"}]
+    ch = split_chapters(meta, transcript, llm_call=lambda p: "[]")
+    assert "aaa" in ch[0]["text"], f"A 沒拿到自己的 text: {ch[0]['text']!r}"
+    assert "aaa" not in ch[1]["text"], f"B 吃掉了 A 的內容: {ch[1]['text']!r}"
+    assert "bbb" in ch[1]["text"]
+    assert "bbb" not in ch[2]["text"]
+

@@ -10,10 +10,7 @@ from typing import Callable
 from . import llm
 
 
-class ChapterError(Exception):
-    """Raised when chapter splitting fails irrecoverably."""
-
-
+from .errors import ChapterError
 # ── helpers ────────────────────────────────────────────────────────
 
 def _find_transcript_index(time_sec: float, transcript: list[dict]) -> int:
@@ -78,12 +75,31 @@ def _convert_official(meta_chapters: list[dict], transcript: list[dict]) -> list
         if i == 0 and first_filtered:
             start_index = 0
         else:
+            # 用章節時間中點對應字幕索引，避免章節起點剛好落在兩段之間
+            # 導致 _find_transcript_index 提前斷掉而產生零長度章節。
             start_time = chap.get("start_time", 0)
-            start_index = _find_transcript_index(start_time, transcript)
+            if i + 1 < len(filtered):
+                next_raw = filtered[i + 1].get("start_time", start_time + 1)
+            else:
+                next_raw = chap.get("end_time", start_time + 1)
+            if next_raw <= start_time:
+                next_raw = start_time + 1
+            mid = (start_time + next_raw) / 2
+            start_index = _find_transcript_index(mid, transcript)
 
         if i + 1 < len(filtered):
             next_start_time = filtered[i + 1].get("start_time", 0)
-            next_start_index = _find_transcript_index(next_start_time, transcript)
+            if i + 2 < len(filtered):
+                next_next_raw = filtered[i + 2].get("start_time", next_start_time + 1)
+            else:
+                next_next_raw = filtered[i + 1].get("end_time", next_start_time + 1)
+            if next_next_raw <= next_start_time:
+                next_next_raw = next_start_time + 1
+            next_mid = (next_start_time + next_next_raw) / 2
+            next_start_index = _find_transcript_index(next_mid, transcript)
+            # 保險：兩章中點若落在同一個段落前，會導致零長度；往下挪一段。
+            if next_start_index <= start_index:
+                next_start_index = min(start_index + 1, len(transcript) - 1)
             end = transcript[next_start_index]["start"]
             text_end = next_start_index
         else:
@@ -235,22 +251,34 @@ def _even_split(transcript: list[dict], n: int) -> list[dict]:
 
 # ── topic split via LLM ──────────────────────────────────────────
 
-def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str]) -> list[dict]:
-    """Split transcript into chapters using LLM for topic boundaries."""
-    # Format transcript for prompt
-    lines = []
-    for i, seg in enumerate(transcript):
-        lines.append(f"[{i}] {seg['start']:.1f}s: {seg['text']}")
-    transcript_text = "\n".join(lines)
+def _format_transcript(transcript: list[dict]) -> str:
+    """Format transcript segments as `[idx] 12.3s: text` lines."""
+    return "\n".join(
+        f"[{i}] {seg['start']:.1f}s: {seg['text']}"
+        for i, seg in enumerate(transcript)
+    )
 
-    max_chapters_suggestion = min(12, max(1, len(transcript) // 2))
-    prompt = (
+
+def _max_chapter_suggestion(n_segments: int) -> int:
+    """Upper bound for chapter count suggestion: at most half the segments, capped at 12."""
+    return min(12, max(1, n_segments // 2))
+
+
+def _build_topic_prompt(transcript: list[dict], n: int) -> str:
+    """Build the chapter-splitting prompt."""
+    max_suggestion = _max_chapter_suggestion(len(transcript))
+    return (
         f"以下是一支影片的逐字稿，含時間戳。請切成 {n} 個章節，每章給一個 8 字以內的中文標題。\n"
         f"只輸出 JSON：[{{\"title\": \"...\", \"start_index\": 0}}, ...]\n"
         f"start_index 是該章節第一段逐字稿的索引。\n"
-        f"章節數建議 1–{max_chapters_suggestion}，依實際內容轉折決定，不要硬湊。\n\n"
-        f"{transcript_text}"
+        f"章節數建議 1–{max_suggestion}，依實際內容轉折決定，不要硬湊。\n\n"
+        f"{_format_transcript(transcript)}"
     )
+
+
+def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str]) -> list[dict]:
+    """Split transcript into chapters using LLM for topic boundaries."""
+    prompt = _build_topic_prompt(transcript, n)
 
     # Call LLM
     raw_response = llm_call(prompt)
