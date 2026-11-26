@@ -15,13 +15,7 @@ from pathlib import Path
 from .local_guard import enforce_local_only
 
 
-class CLIError(RuntimeError):
-    """CLI 層級錯誤。"""
-
-    def __init__(self, message: str, kind: str = "cli") -> None:
-        super().__init__(message)
-        self.kind = kind
-
+from .errors import CLIError
 
 _VALID_FORMATS = ("md", "pdf", "html")
 
@@ -195,15 +189,16 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
     raise CLIError(f"不支援的字幕來源：{kind}")
 
 
-def run_pipeline(url: str, opts, workdir) -> dict:
+def run_pipeline(url: str, opts, tmp_dir, out_dir) -> dict:
     """從 fetch_meta 到產出的完整流程。
 
     回 {"md": Path, "pdf": Path|None, "html": Path|None}。
     md 永遠產；--no-frames 不呼叫 extract_frames（但 HTML 仍產）；
     章節為空 → CLIError。
     """
-    workdir = Path(workdir)
-    workdir.mkdir(parents=True, exist_ok=True)
+    tmp_dir = Path(tmp_dir)
+    out_dir = Path(out_dir)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
 
     def opt(key, default=None):
         if isinstance(opts, dict):
@@ -216,15 +211,21 @@ def run_pipeline(url: str, opts, workdir) -> dict:
     check_duration(duration_sec, opt("yes", False))
 
     source = pick_source(meta, prefer=opt("lang", "zh-TW"))
+    chosen_lang = source.get("lang") or opt("lang", "zh-TW")
     transcript, _provenance = acquire_transcript(
-        source, url, opt("lang", "zh-TW"), workdir, opt("whisper", False)
+        source, url, chosen_lang, tmp_dir, opt("whisper", False)
     )
 
     chapters = split_chapters(meta, transcript)
     if not chapters:
         raise CLIError("章節為空，無法產出摘要")
 
-    summary, _ = summarize_all(chapters, meta, opt("lang", "zh-TW"))
+    summarized_chapters, overall = summarize_all(chapters, meta, chosen_lang)
+    summary = {
+        "chapters": summarized_chapters,
+        "overall": overall,
+        "provenance": _provenance,
+    }
 
     raw_formats = opt("format", ["md"])
     if isinstance(raw_formats, str):
@@ -236,24 +237,28 @@ def run_pipeline(url: str, opts, workdir) -> dict:
     results: dict = {"md": None, "pdf": None, "html": None}
 
     # md 永遠產
-    results["md"] = render_markdown(summary, meta, outdir=workdir)
+    results["md"] = render_markdown(summary, meta, outdir=out_dir)
 
     # 抓影片並擷取幀（除非 no-frames）
+    # 純 md 輸出不下載影片（節省時間與頻寬）。若要 md 內嵌圖片，
+    # 需同時指定 pdf 或 html。
     video_path = None
     frames = None
-    if not no_frames:
-        video_path = fetch_video(url, workdir)
+    needs_frames = (not no_frames) and ("pdf" in formats or "html" in formats)
+    if needs_frames:
+        video_path = fetch_video(url, tmp_dir)
         timestamps_all: list[float] = []
         for chapter in chapters:
             chapter_text = chapter.get("text", "") if isinstance(chapter, dict) else ""
             ts = pick_timestamps(chapter, chapter_text)
             timestamps_all.extend(ts)
-        frames = extract_frames(video_path, timestamps_all, workdir)
+        frames_dir = out_dir / "frames"
+        frames = extract_frames(video_path, timestamps_all, frames_dir)
 
     if "pdf" in formats:
-        results["pdf"] = render_pdf(summary, meta, frames=frames, outdir=workdir)
+        results["pdf"] = render_pdf(summary, meta, frames=frames, outdir=out_dir)
     if "html" in formats:
-        results["html"] = render_html(summary, meta, frames=frames, outdir=workdir)
+        results["html"] = render_html(summary, meta, frames=frames, outdir=out_dir)
 
     return results
 
@@ -287,8 +292,9 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
     meta = fetch_meta(url)
     
     source = pick_source(meta, prefer=opts.get("lang", "zh-TW"))
+    chosen_lang = source.get("lang") or opts.get("lang", "zh-TW")
     transcript, _provenance = acquire_transcript(
-        source, url, opts.get("lang", "zh-TW"), output_dir, opts.get("whisper", False)
+        source, url, chosen_lang, output_dir, opts.get("whisper", False)
     )
     
     chapters = split_chapters(meta, transcript)
@@ -296,7 +302,12 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
         print("錯誤：章節為空", file=sys.stderr)
         return 1
     
-    summary, _ = summarize_all(chapters, meta, opts.get("lang", "zh-TW"))
+    summarized_chapters, overall = summarize_all(chapters, meta, chosen_lang)
+    summary = {
+        "chapters": summarized_chapters,
+        "overall": overall,
+        "provenance": _provenance,
+    }
     
     # 抽幀
     video_path = fetch_video(url, output_dir)
@@ -305,7 +316,7 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
         chapter_text = chapter.get("text", "") if isinstance(chapter, dict) else ""
         ts = pick_timestamps(chapter, chapter_text)
         timestamps_all.extend(ts)
-    frames = extract_frames(video_path, timestamps_all, output_dir)
+    frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
     
     # 重寫 MD（帶圖片）
     results: dict = {"md": None, "pdf": None, "html": None}
@@ -380,7 +391,7 @@ def main(argv=None) -> int:
 
     # 預設：text 階段（全流程）
     try:
-        result = run_pipeline(args.url, opts, tmp_root)
+        result = run_pipeline(args.url, opts, tmp_root, output_dir)
     except CLIError as e:
         record_failure(output_dir, args.url, video_id, str(e), e.kind)
         return 1

@@ -12,6 +12,10 @@ requires-python = ">=3.9"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[project.scripts]
+youtube-summary = "youtube_summary.cli:main"
+
+
 [project.optional-dependencies]
 test = ["pytest>=7.0", "pytest-socket>=0.7.0"]
 
