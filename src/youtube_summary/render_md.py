@@ -8,10 +8,7 @@ from pathlib import Path
 from .summarize import _provenance_warning
 
 
-class RenderError(RuntimeError):
-    """Markdown 產生失敗。"""
-
-
+from .errors import RenderError
 _PROVENANCE_LABELS: dict[str, str] = {
     "manual": "人工字幕（作者提供）",
     "auto": "YouTube 自動字幕（機器產生）",

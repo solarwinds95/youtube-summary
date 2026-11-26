@@ -33,10 +33,7 @@ _PRIVATE_NETWORKS = (
 )
 
 
-class LLMError(RuntimeError):
-    """Raised when the shared LLM client cannot comply or use the endpoint."""
-
-
+from .errors import LLMError
 def assert_local(url: str) -> None:
     """Validate that url resolves only to local/private network addresses.
 

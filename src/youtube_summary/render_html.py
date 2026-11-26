@@ -6,10 +6,7 @@ import re
 from pathlib import Path
 
 
-class RenderError(RuntimeError):
-    """HTML 產生失敗。"""
-
-
+from .errors import RenderError
 _ESCAPE_MAP = {
     "&": "&amp;",
     "<": "&lt;",

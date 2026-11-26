@@ -8,10 +8,7 @@ from typing import Callable
 from . import llm
 
 
-class SummaryError(RuntimeError):
-    """摘要生成失敗。"""
-
-
+from .errors import SummaryError
 _PROVENANCE_WARNINGS: dict[str, str | None] = {
     "auto": "⚠️ 本摘要基於 YouTube 自動字幕，數字與專有名詞可能有誤",
     "whisper": "ℹ️ 本摘要基於本地語音轉錄，可能有辨識誤差",

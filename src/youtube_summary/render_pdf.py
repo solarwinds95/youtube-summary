@@ -14,10 +14,7 @@ from typing import Mapping, Sequence
 from weasyprint import HTML
 
 
-class PDFError(RuntimeError):
-    """PDF 產生失敗。"""
-
-
+from .errors import RenderError, PDFError
 _NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+")
 
 

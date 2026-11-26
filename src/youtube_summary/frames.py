@@ -19,10 +19,7 @@ VISUAL_CUES = [
 ]
 
 
-class FrameError(RuntimeError):
-    """抽幀或視覺描述失敗。"""
-
-
+from .errors import FrameError
 # ── 取樣策略 ──────────────────────────────────────────────────────
 
 def _has_visual_cue(text: str) -> bool:

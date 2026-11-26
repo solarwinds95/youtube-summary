@@ -15,10 +15,7 @@ from youtube_summary.vtt import to_taiwan
 from youtube_summary.textnorm import normalize_punct
 
 
-class TranscribeError(RuntimeError):
-    """轉錄失敗的自訂例外。"""
-
-
+from .errors import TranscribeError
 class NoAudioTrack(Exception):
     """檔案無音軌（合法輸入，只是沒有可轉錄內容）。"""
 
