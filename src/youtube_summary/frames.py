@@ -134,7 +134,10 @@ def extract_frames(video: Path, timestamps: list[float], outdir: Path) -> list[P
         cmd = [
             "ffmpeg", "-ss", str(t), "-i", str(video),
             "-frames:v", "1", "-q:v", "2",
-            "-vf", f"scale='min(960,iw)':-2",
+            "-vf", (
+                f"scale='min(960,iw)':"
+                "'min(1998,ih*min(960,iw)/iw)'"
+            ),
             str(out_path), "-y",
         ]
         result = subprocess.run(cmd, capture_output=True)

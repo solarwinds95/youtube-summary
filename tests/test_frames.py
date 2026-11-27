@@ -278,3 +278,56 @@ def test_frame_budget_is_monotonic():
         cur = frame_budget(d)
         assert cur >= prev, f"{d}s 預算 {cur} 小於前一個 {prev}"
         prev = cur
+
+
+def test_frame_scale_caps_extreme_portrait(tmp_path):
+    """9:21 極端豎屏要被截到 1998 高，不能讓寬度比例決定高度。"""
+    import shutil
+    import subprocess
+
+    import pytest
+    from PIL import Image
+
+    from youtube_summary.frames import MAX_FRAME_HEIGHT, extract_frames
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg 不可用")
+
+    video = tmp_path / "portrait.mp4"
+    subprocess.run(
+        ["ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=2:size=1080x2520:rate=1",
+         "-pix_fmt", "yuv420p", str(video), "-y"],
+        capture_output=True, check=True,
+    )
+
+    frames = extract_frames(video, [1.0], tmp_path / "out")
+    assert frames and frames[0] is not None
+
+    w, h = Image.open(frames[0]).size
+    assert h <= MAX_FRAME_HEIGHT, f"高度 {h} 超過上限 {MAX_FRAME_HEIGHT}"
+    assert w == 960, f"寬度應該 960，實際 {w}"
+
+
+def test_frame_scale_does_not_upscale_small_video(tmp_path):
+    """小於 960 寬的影片不該被放大。"""
+    import shutil
+    import subprocess
+
+    import pytest
+    from PIL import Image
+
+    from youtube_summary.frames import extract_frames
+
+    if shutil.which("ffmpeg") is None:
+        pytest.skip("ffmpeg 不可用")
+
+    video = tmp_path / "small.mp4"
+    subprocess.run(
+        ["ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x480:rate=1",
+         "-pix_fmt", "yuv420p", str(video), "-y"],
+        capture_output=True, check=True,
+    )
+
+    frames = extract_frames(video, [1.0], tmp_path / "out2")
+    w, h = Image.open(frames[0]).size
+    assert w == 640, f"不該放大，實際 {w}"
