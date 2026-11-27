@@ -31,6 +31,19 @@ module starts from evidence rather than a guess.
 | `errors` | 1 | 0.1% |
 | **total** | **1311** | 100% |
 
+## Progress since the scan
+
+**fetch (175 -> 175 minus the security guards now covered):**
+
+Ten tests were added for `_check_url_hostname`, `_check_size` and
+`_classify_error`. They kill 53 mutants on the allow-list inversion alone.
+Writing them also found a real defect -- `_classify_error` had no branch for
+private videos, so a private video was reported as `"unknown"`; fixed in
+6c4fd3c.
+
+The remaining fetch entries below are message wording and argument lists,
+not behaviour that a test should pin.
+
 ## Priority
 
 `fetch` first: its gaps touch the URL allow-list and the download size
