@@ -11,9 +11,9 @@ from youtube_summary.render_md import (
     _fmt_range,
     _render_chapter,
     _render_header,
-    _slugify,
     render_markdown,
 )
+from youtube_summary.render_common import slugify
 from youtube_summary.summarize import _provenance_warning
 
 
@@ -52,14 +52,14 @@ def _summary(chapters, provenance="manual", overall="這是整體一句話總結
 # ── _slugify ──────────────────────────────────────────────
 
 def test_slug_strips_slash_and_colon():
-    assert _slugify('A/B:C"D') == "A-B-C-D"
+    assert slugify('A/B:C"D') == "A-B-C-D"
     for ch in "/:\"":
-        assert ch not in _slugify(f"x{ch}y")
+        assert ch not in slugify(f"x{ch}y")
 
 
 def test_slug_max_length():
     long_title = "a" * 120
-    slug = _slugify(long_title)
+    slug = slugify(long_title)
     assert len(slug) <= 50
 
 
@@ -186,7 +186,7 @@ def test_manual_provenance_no_warning(tmp_path):
     )
     content = out.read_text(encoding="utf-8")
     assert "⚠️" not in content
-    assert out.name == f"{'vid123'}-{_slugify('你好，YouTube：測試 / 標題')}.md"
+    assert out.name == f"{'vid123'}-{slugify('你好，YouTube：測試 / 標題')}.md"
 
 
 def test_no_frames_none_no_image_links(tmp_path):

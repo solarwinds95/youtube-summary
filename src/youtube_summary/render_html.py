@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
+from .render_common import is_chinese_chapter
 _ESCAPE_MAP = {
     "&": "&amp;",
     "<": "&lt;",
@@ -55,9 +56,6 @@ def _fmt_time(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-def _is_chinese(chapter: dict) -> bool:
-    lang = str(chapter.get("lang", "") or "")
-    return lang.lower().startswith("zh")
 
 
 def _build_head(meta: dict, summary: dict) -> str:
@@ -100,7 +98,7 @@ def _build_chapter_section(chapter: dict, idx: int,
     if text:
         parts.append(f"<p>{_escape_html(text)}</p>")
 
-    if not _is_chinese(chapter):
+    if not is_chinese_chapter(chapter):
         en = chapter.get("en")
         if en:
             parts.append(f'<p class="en">{_escape_html(str(en))}</p>')

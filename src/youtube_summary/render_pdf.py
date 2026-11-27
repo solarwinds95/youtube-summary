@@ -15,13 +15,9 @@ from weasyprint import HTML
 
 
 from .errors import RenderError, PDFError
-_NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+")
+from .render_common import slugify
 
 
-def _slugify(title: str) -> str:
-    """標題 → 檔名 slug，去標點、空白轉 `-`，最多 50 字元。"""
-    slug = _NON_SLUG.sub("-", title or "").strip("-")
-    return slug[:50] or "untitled"
 
 
 _PROVENANCE_LABELS: dict[str, str] = {
@@ -234,7 +230,7 @@ def render_pdf(summary: Mapping, meta: Mapping,
 
     video_id = str(meta["id"])
     title = meta.get("title", "untitled") or "untitled"
-    slug = _slugify(title)
+    slug = slugify(title)
     out_path = (out_dir / f"{video_id}-{slug}.pdf").resolve()
 
     html_str = _build_html(summary, meta, frames)

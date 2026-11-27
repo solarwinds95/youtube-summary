@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from .summarize import _provenance_warning
+from .render_common import is_chinese_chapter, slugify
 
 
 from .errors import RenderError
@@ -18,13 +19,8 @@ _PROVENANCE_LABELS: dict[str, str] = {
 
 _MD_SPECIAL = re.compile(r"([\`*_{}\[\]()#+\-.!])")
 _MD_SPECIAL_NO_HASH = re.compile(r"([\`*_{}\[\]()+\-.!])")
-_NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+")
 
 
-def _slugify(title: str) -> str:
-    """標題 → 檔名 slug，去標點、空白轉 `-`，最多 50 字元。"""
-    slug = _NON_SLUG.sub("-", title or "").strip("-")
-    return slug[:50]
 
 
 def _escape_md(text: str, at_line_start: bool = False) -> str:
@@ -53,9 +49,6 @@ def _fmt_time(seconds: float) -> str:
     return f"{minutes:02d}:{secs:02d}"
 
 
-def _is_chinese(chapter: dict) -> bool:
-    lang = str(chapter.get("lang", "") or "")
-    return lang.lower().startswith("zh")
 
 
 def _fmt_range(start: float, end: float) -> str:
@@ -127,7 +120,7 @@ def _render_chapter(chapter: dict, idx: int,
         zh,
     ]
 
-    if not _is_chinese(chapter):
+    if not is_chinese_chapter(chapter):
         en = chapter.get("en")
         if en:
             lines.extend(["", f"**English** — {en}"])
@@ -150,7 +143,7 @@ def render_markdown(summary: dict, meta: dict,
 
     video_id = str(meta["id"])
     title = meta.get("title", "untitled") or "untitled"
-    slug = _slugify(title) or "untitled"
+    slug = slugify(title) or "untitled"
 
     out_dir = Path(outdir) if outdir is not None else Path.cwd()
     chapters = list(summary.get("chapters", []) or [])
