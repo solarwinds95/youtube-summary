@@ -353,6 +353,7 @@ def fetch_video(url: str, outdir: Path, max_height: int = 480) -> Path:
             f"bestvideo[height<={max_height}][ext=mp4]",
             f"bestvideo[height<={max_height}]",
             "bestvideo[ext=mp4]",
+            "bestvideo[height<=1080]",
             "bestvideo",
         ]
         args = [

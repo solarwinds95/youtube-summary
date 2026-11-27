@@ -1218,3 +1218,25 @@ def test_fetch_video_format_chain_has_fallbacks(monkeypatch, tmp_path):
     assert len(parts) >= 3, f"退路太少：{parts}"
     assert parts[0].startswith("bestvideo[height<="), parts[0]
     assert parts[-1] == "bestvideo", parts[-1]
+
+
+def test_fetch_video_chain_caps_height_before_bare_bestvideo(monkeypatch, tmp_path):
+    """裸 bestvideo 不能是唯一保底——4K 會撞 200M 上限。"""
+    import subprocess
+    from youtube_summary.fetch import fetch_video
+
+    captured = {}
+
+    def fake_run(args, **kw):
+        captured["args"] = args
+        target = tmp_path / "v.mp4"
+        target.write_bytes(b"x" * 100)
+        return subprocess.CompletedProcess(args, 0, stdout=str(target), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fetch_video("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
+
+    chain = captured["args"][captured["args"].index("-f") + 1]
+    parts = chain.split("/")
+    assert any("height<=1080" in p for p in parts), parts
+    assert parts[-1] == "bestvideo"

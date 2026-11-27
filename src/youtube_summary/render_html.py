@@ -91,7 +91,7 @@ def _build_chapter_section(chapter: dict, idx: int,
         f"<p>{zh}</p>",
     ]
     if frame is not None:
-        src = f"frames/{Path(frame).name}"
+        src = _escape_html(f"frames/{Path(frame).name}")
         parts.append(
             f'<figure class="chapter-frame">'
             f'<img src="{src}" alt="章節畫面"></figure>'

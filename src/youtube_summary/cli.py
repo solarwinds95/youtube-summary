@@ -375,7 +375,6 @@ def main(argv=None) -> int:
         # 不要退化成 "unknown"：check_reuse 會 glob "unknown-*.md"，把先前
         # 跑過的非 YouTube 殘檔誤認為「這支已存在」而直接跳過。
         msg = f"無法從 URL 取出 video id：{args.url}"
-        Path(output_dir).mkdir(parents=True, exist_ok=True)
         record_failure(output_dir, args.url, "unknown", msg, "invalid_url")
         print(msg, file=sys.stderr)
         return 1
