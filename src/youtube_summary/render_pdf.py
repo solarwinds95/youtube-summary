@@ -191,9 +191,10 @@ def _build_html(summary: Mapping, meta: Mapping,
     cover_meta["chapter_count"] = chapter_count
     cover_meta["provenance_label"] = _PROVENANCE_LABELS.get(prov, prov)
 
-    chapter_frames: list[Path] | None = None
-    if frames and len(frames) == chapter_count:
-        chapter_frames = [Path(p) for p in frames]
+    # 同 render_md：保留位置，None 表示該章抽幀失敗。
+    chapter_frames: list | None = None
+    if frames:
+        chapter_frames = [Path(p) if p is not None else None for p in frames]
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -207,7 +208,9 @@ def _build_html(summary: Mapping, meta: Mapping,
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
         if chapter_frames and i < len(chapter_frames):
-            ch2["frame"] = str(chapter_frames[i])
+            f = chapter_frames[i]
+            if f is not None:
+                ch2["frame"] = str(f)
         parts.append(_render_chapter_pair(ch2))
     parts.append("</body></html>")
     return "\n".join(parts)

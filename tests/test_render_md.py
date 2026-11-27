@@ -216,7 +216,7 @@ def test_frames_one_to_one_in_chapter(tmp_path):
     assert "![第 2 章](frames/frame_40.0.jpg)" in content
 
 
-def test_frames_mismatch_listed_at_end(tmp_path):
+def test_frames_mismatch_placed_by_position(tmp_path):
     frames = [tmp_path / "frame_10.0.jpg", tmp_path / "frame_40.0.jpg"]
     for f in frames:
         f.write_bytes(b"fake")
@@ -227,9 +227,9 @@ def test_frames_mismatch_listed_at_end(tmp_path):
         outdir=tmp_path,
     )
     content = out.read_text(encoding="utf-8")
-    # 章節內不該出現圖片
-    assert "![第" not in content
-    # 文末列出所有圖
-    assert "## 畫面截圖" in content
-    assert "![frame_10.0.jpg](frames/frame_10.0.jpg)" in content
-    assert "![frame_40.0.jpg](frames/frame_40.0.jpg)" in content
+    # 位置對應：第1章得 frame_10.0，第2章得 frame_40.0，第3章無圖
+    assert "![第 1 章](frames/frame_10.0.jpg)" in content
+    assert "![第 2 章](frames/frame_40.0.jpg)" in content
+    assert "![第 3 章" not in content
+    # 不再全部擠到文末
+    assert "## 畫面截圖" not in content

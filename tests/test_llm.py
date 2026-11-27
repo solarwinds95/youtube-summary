@@ -226,3 +226,59 @@ def test_chat_raises_after_retries_exhausted(monkeypatch):
 
     with pytest.raises(LLMError, match="逾時"):
         llm.chat("測試")
+
+
+# ── 非 JSON 回應要包成 LLMError ─────────────────
+
+def test_chat_wraps_json_decode_error(monkeypatch):
+    """模型回非 JSON 時，必須是 LLMError，不能是 JSONDecodeError。"""
+    import urllib.request
+
+    from youtube_summary.llm import chat, LLMError
+    from youtube_summary.errors import LLMError as _  # noqa: F401
+
+    class BadResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"this is not json at all"
+
+    monkeypatch.setattr(urllib.request, "urlopen", lambda req, timeout=None: BadResp())
+
+    with pytest.raises(LLMError, match="不是合法 JSON"):
+        chat("測試")
+
+
+def test_chat_json_error_does_not_retry(monkeypatch):
+    """非 JSON 不該重試（重試也還是非 JSON）。"""
+    import urllib.request
+
+    from youtube_summary.llm import chat, LLMError
+    from youtube_summary.errors import LLMError as _  # noqa: F401
+
+    calls = []
+
+    class BadResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return b"nope"
+
+    def fake(req, timeout=None):
+        calls.append(1)
+        return BadResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake)
+
+    with pytest.raises(LLMError):
+        chat("測試")
+
+    assert len(calls) == 1, f"非 JSON 不該重試，但呼叫了 {len(calls)} 次"

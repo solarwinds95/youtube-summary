@@ -18,6 +18,9 @@ VISUAL_CUES = [
     "look at this", "as you can see", "this chart", "this graph",
 ]
 
+# 圖片高度上限：某些視覺模型的輸入限制在 1998px。豎屏影片縮到 960 寬後
+# 高度可能超限，因此獨立設一個上限，不讓寬度比例決定高度。
+MAX_FRAME_HEIGHT = 1998
 
 from .errors import FrameError
 # ── 取樣策略 ──────────────────────────────────────────────────────
@@ -59,6 +62,26 @@ def _cue_timestamps(chapter: dict, transcript: list[dict]) -> list[float]:
                 ts.append(round(t, 6))
 
     return sorted(ts)[:3]
+
+
+def frame_budget(duration_sec: float, max_frames: int = 100) -> int:
+    """依影片長度決定總抽幀預算。
+
+    短影片密度高（每一兩秒就有畫面），長影片稀疏但總數更多。
+    固定「每章 N 張」在 60 分鐘的影片上只能拿到 12 張，覆蓋不足；
+    反之在 20 秒的短片上也浪費。
+    """
+    if duration_sec <= 0:
+        return 1
+    if duration_sec <= 30:
+        return min(max_frames, max(12, int(round(duration_sec))))
+    if duration_sec <= 60:
+        return min(max_frames, 40)
+    if duration_sec <= 180:
+        return min(max_frames, 60)
+    if duration_sec <= 600:
+        return min(max_frames, 80)
+    return max_frames
 
 
 def pick_timestamps(chapter: dict, chapter_text: str) -> list[float]:
@@ -111,7 +134,7 @@ def extract_frames(video: Path, timestamps: list[float], outdir: Path) -> list[P
         cmd = [
             "ffmpeg", "-ss", str(t), "-i", str(video),
             "-frames:v", "1", "-q:v", "2",
-            "-vf", "scale=960:-1",
+            "-vf", f"scale='min(960,iw)':-2",
             str(out_path), "-y",
         ]
         result = subprocess.run(cmd, capture_output=True)
@@ -122,7 +145,8 @@ def extract_frames(video: Path, timestamps: list[float], outdir: Path) -> list[P
     with ThreadPoolExecutor(max_workers=4) as executor:
         paths = list(executor.map(_extract_one, timestamps))
 
-    return [p for p in paths if p is not None]
+    # 保留 None 佔位：下游靠位置對應章節，壓縮會讓第 3 章的圖跑到第 2 章。
+    return list(paths)
 
 
 # ── 視覺描述 ──────────────────────────────────────────────────────

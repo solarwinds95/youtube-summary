@@ -129,7 +129,15 @@ def chat(
     for attempt in range(2):
         try:
             with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
+                body = resp.read().decode("utf-8")
+            try:
+                data = json.loads(body)
+            except json.JSONDecodeError as exc:
+                # 模型回了一堆不是 JSON 的東西。重試也修不好，但不能讓
+                # JSONDecodeError 漏到 CLI 層被記成 kind="unknown"。
+                raise LLMError(
+                    f"LLM 回應不是合法 JSON：{body[:120]}"
+                ) from exc
             break
         except (TimeoutError, socket.timeout) as exc:
             if attempt == 1:

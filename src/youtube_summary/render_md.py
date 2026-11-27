@@ -126,8 +126,10 @@ def _render_chapter(chapter: dict, idx: int,
             lines.extend(["", f"**English** — {en}"])
 
     if frames and idx <= len(frames):
-        frame = Path(frames[idx - 1])
-        lines.extend(["", f"![{title}](frames/{frame.name})"])
+        frame = frames[idx - 1]
+        if frame is not None:
+            p = Path(frame)
+            lines.extend(["", f"![{title}](frames/{p.name})"])
 
     lines.append("")
     lines.append("---")
@@ -148,10 +150,10 @@ def render_markdown(summary: dict, meta: dict,
     out_dir = Path(outdir) if outdir is not None else Path.cwd()
     chapters = list(summary.get("chapters", []) or [])
 
-    # 章節與圖片一對一時才在章節內嵌；否則全列於文末
-    chapter_frames: list[Path] | None = None
-    if frames and len(frames) == len(chapters):
-        chapter_frames = [Path(p) for p in frames]
+    # 不過濾 None：位置代表章節，過濾會錯位。抽幀失敗的章節由下游跳過。
+    chapter_frames: list | None = None
+    if frames:
+        chapter_frames = [Path(p) if p is not None else None for p in frames]
 
     parts: list[str] = [_render_header(meta, summary)]
     for i, ch in enumerate(chapters, 1):

@@ -235,3 +235,46 @@ def test_visual_cue_detected():
     assert _has_visual_cue("這張圖很清楚") is True
     assert _has_visual_cue("look at this chart") is True
 
+
+
+# ── 時長預算 ─────────────────────────────────
+
+def test_frame_budget_short_video_is_dense():
+    from youtube_summary.frames import frame_budget
+
+    # 20 秒 → 至少 12 張
+    assert frame_budget(20) >= 12
+    assert frame_budget(20) == 20
+
+
+def test_frame_budget_scales_with_duration():
+    from youtube_summary.frames import frame_budget
+
+    assert frame_budget(45) == 40
+    assert frame_budget(120) == 60
+    assert frame_budget(400) == 80
+
+
+def test_frame_budget_caps_at_max():
+    from youtube_summary.frames import frame_budget
+
+    assert frame_budget(3600) == 100
+    assert frame_budget(3600, max_frames=50) == 50
+
+
+def test_frame_budget_handles_zero_and_negative():
+    from youtube_summary.frames import frame_budget
+
+    assert frame_budget(0) == 1
+    assert frame_budget(-5) == 1
+
+
+def test_frame_budget_is_monotonic():
+    """影片越長，預算不能變少。"""
+    from youtube_summary.frames import frame_budget
+
+    prev = 0
+    for d in (10, 30, 31, 60, 61, 180, 181, 600, 601, 3600):
+        cur = frame_budget(d)
+        assert cur >= prev, f"{d}s 預算 {cur} 小於前一個 {prev}"
+        prev = cur
