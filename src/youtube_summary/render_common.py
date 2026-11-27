@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 
-__all__ = ["slugify", "is_chinese_chapter"]
+__all__ = ["slugify", "is_chinese_chapter", "fmt_time", "fmt_range"]
 
 # 保留 CJK、英數、連字符；其餘換成連字符。
 _NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+", re.UNICODE)
@@ -33,3 +33,23 @@ def is_chinese_chapter(chapter: dict) -> bool:
     """True when the chapter's source language is Chinese."""
     lang = str(chapter.get("lang", "") or "")
     return lang.lower().startswith("zh")
+
+
+def fmt_time(seconds: float, force_hours: bool = False) -> str:
+    """Format seconds as mm:ss, or hh:mm:ss when the value reaches an hour.
+
+    force_hours pads a short value to hh:mm:ss so both ends of a range can
+    share a shape -- 59:50 next to 01:00:10 reads as a typo.
+    """
+    total = int(round(float(seconds)))
+    hours, rem = divmod(total, 3600)
+    minutes, secs = divmod(rem, 60)
+    if hours or force_hours:
+        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
+    return f"{minutes:02d}:{secs:02d}"
+
+
+def fmt_range(start: float, end: float) -> str:
+    """'hh:mm:ss–hh:mm:ss' or 'mm:ss–mm:ss', both ends in the same shape."""
+    use_hours = max(float(start), float(end)) >= 3600
+    return f"{fmt_time(start, use_hours)}–{fmt_time(end, use_hours)}"

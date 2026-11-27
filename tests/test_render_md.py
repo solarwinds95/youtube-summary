@@ -7,13 +7,11 @@ import pytest
 from youtube_summary.render_md import (
     RenderError,
     _escape_md,
-    _fmt_time,
-    _fmt_range,
     _render_chapter,
     _render_header,
     render_markdown,
 )
-from youtube_summary.render_common import slugify
+from youtube_summary.render_common import fmt_range as _fmt_range, fmt_time as _fmt_time, slugify
 from youtube_summary.summarize import _provenance_warning
 
 

@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from .summarize import _provenance_warning
-from .render_common import is_chinese_chapter, slugify
+from .render_common import fmt_range, fmt_time, is_chinese_chapter, slugify
 
 
 from .errors import RenderError
@@ -39,34 +39,10 @@ def _escape_md(text: str, at_line_start: bool = False) -> str:
     return _MD_SPECIAL_NO_HASH.sub(r"\\\1", text)
 
 
-def _fmt_time(seconds: float) -> str:
-    """秒 → hh:mm:ss（含小時）或 mm:ss。"""
-    total = int(round(float(seconds)))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
-    return f"{minutes:02d}:{secs:02d}"
 
 
 
 
-def _fmt_range(start: float, end: float) -> str:
-    """回傳 'hh:mm:ss–hh:mm:ss' 或 'mm:ss–mm:ss'，兩端同格式。
-
-    若 max(start, end) >= 3600，兩端都用 hh:mm:ss；否則兩端都用 mm:ss。
-    """
-    use_hours = max(start, end) >= 3600
-
-    def _fmt(seconds: float) -> str:
-        total = int(round(float(seconds)))
-        hours, rem = divmod(total, 3600)
-        minutes, secs = divmod(rem, 60)
-        if use_hours:
-            return f"{hours:02d}:{minutes:02d}:{secs:02d}"
-        return f"{minutes:02d}:{secs:02d}"
-
-    return f"{_fmt(start)}–{_fmt(end)}"
 
 
 def _render_header(meta: dict, summary: dict) -> str:
@@ -84,7 +60,7 @@ def _render_header(meta: dict, summary: dict) -> str:
     n_chapters = len(summary.get("chapters", []))
     if duration is not None:
         meta_parts.append(
-            f"> **時長**：{_fmt_time(float(duration))}　｜　**章節數**：{n_chapters}"
+            f"> **時長**：{fmt_time(float(duration))}　｜　**章節數**：{n_chapters}"
         )
     else:
         meta_parts.append(f"> **章節數**：{n_chapters}")
@@ -108,7 +84,7 @@ def _render_header(meta: dict, summary: dict) -> str:
 def _render_chapter(chapter: dict, idx: int,
                     frames: list[Path] | None) -> str:
     title = _escape_md(str(chapter.get("title", "") or ""))
-    timerange = _fmt_range(
+    timerange = fmt_range(
         float(chapter.get("start", 0) or 0),
         float(chapter.get("end", 0) or 0),
     )

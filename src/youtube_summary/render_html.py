@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
-from .render_common import is_chinese_chapter
+from .render_common import fmt_time, is_chinese_chapter
 _ESCAPE_MAP = {
     "&": "&amp;",
     "<": "&lt;",
@@ -46,14 +46,6 @@ def _fmt_iso_duration(seconds: float) -> str:
     return "".join(parts)
 
 
-def _fmt_time(seconds: float) -> str:
-    """秒 → mm:ss 或 hh:mm:ss（人類可讀顯示）。"""
-    total = int(round(float(seconds)))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
-    return f"{minutes:02d}:{secs:02d}"
 
 
 
@@ -85,7 +77,7 @@ def _build_chapter_section(chapter: dict, idx: int,
     parts: list[str] = [
         f'<section id="ch-{idx:02d}">',
         f"<h2>{title}</h2>",
-        f'<time datetime="{_fmt_iso_duration(start)}">{_fmt_time(start)}</time>',
+        f'<time datetime="{_fmt_iso_duration(start)}">{fmt_time(start)}</time>',
         f"<p>{zh}</p>",
     ]
     if frame is not None:

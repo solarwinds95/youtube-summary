@@ -15,7 +15,7 @@ from weasyprint import HTML
 
 
 from .errors import RenderError, PDFError
-from .render_common import slugify
+from .render_common import fmt_range, fmt_time, slugify
 
 
 
@@ -28,14 +28,6 @@ _PROVENANCE_LABELS: dict[str, str] = {
 }
 
 
-def _fmt_time(seconds: float) -> str:
-    """秒 → hh:mm:ss（含小時）或 mm:ss。"""
-    total = int(round(float(seconds)))
-    hours, rem = divmod(total, 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours:
-        return f"{hours:02d}:{minutes:02d}:{secs:02d}"
-    return f"{minutes:02d}:{secs:02d}"
 
 
 def _escape(text) -> str:
@@ -62,7 +54,7 @@ def _render_cover(meta: Mapping, thumbnail) -> str:
     title = _escape(str(meta.get("title", "untitled") or "untitled"))
     channel = _escape(str(meta.get("channel", "") or ""))
     duration = meta.get("duration")
-    duration_str = _fmt_time(float(duration)) if duration is not None else "未知"
+    duration_str = fmt_time(float(duration)) if duration is not None else "未知"
     chapter_count = int(meta.get("chapter_count", 0) or 0)
     provenance_label = _escape(str(meta.get("provenance_label", "") or ""))
     today = datetime.now().strftime("%Y-%m-%d")
@@ -108,7 +100,7 @@ def _render_chapter_pair(chapter: Mapping) -> str:
     title = _escape(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
     end = float(chapter.get("end", 0) or 0)
-    timerange = f"{_fmt_time(start)}–{_fmt_time(end)}"
+    timerange = fmt_range(start, end)
     zh = str(chapter.get("zh", "") or "")
     en = chapter.get("en")
 
