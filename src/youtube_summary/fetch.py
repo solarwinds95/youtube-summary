@@ -104,6 +104,19 @@ def _classify_error(stdout: str, stderr: str = "") -> str:
         return "too_long"
     if any(m in combined for m in ("private video", "video is private", "is private")):
         return "private"
+    # A removed or terminated video is "unavailable", but so is a geo-blocked
+    # or private one. Those two are matched above, so by here the word means
+    # the video itself is gone. Keep this after private/geo/age deliberately.
+    if any(m in combined for m in (
+        "video unavailable",
+        "video is unavailable",
+        "is no longer available",
+        "video does not exist",
+        "has been removed",
+        "account has been terminated",
+        "this video is not available",
+    )):
+        return "unavailable"
     if "unable to download" in combined or ("timeout" in combined and "connection" in combined):
         return "network"
     return "unknown"

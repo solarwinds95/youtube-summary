@@ -1371,3 +1371,30 @@ def test_classify_error_private_does_not_swallow_other_kinds():
     assert _classify_error("not available in your country") == "geo_blocked"
     assert _classify_error("Private video") == "private"
     assert _classify_error("totally unrecognised") == "unknown"
+
+
+def test_classify_error_unavailable_variants():
+    """影片被刪、被下架、帳號被停用，都是 unavailable 而不是 unknown。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("ERROR: [youtube] abc: Video unavailable") == "unavailable"
+    assert _classify_error("This video is unavailable") == "unavailable"
+    assert _classify_error("Video does not exist") == "unavailable"
+    assert _classify_error("This video has been removed by the uploader") == "unavailable"
+    assert _classify_error("account has been terminated") == "unavailable"
+    assert _classify_error("This video is no longer available") == "unavailable"
+
+
+def test_classify_error_unavailable_does_not_swallow_geo_or_private():
+    """在地區外、私密、年齡限制，都不能被 unavailable 吃掉。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("Video unavailable in your country") == "geo_blocked"
+    assert _classify_error("This video is unavailable because it is private") == "private"
+    assert _classify_error("Video unavailable. Sign in to confirm your age") == "age_restricted"
+
+
+def test_classify_error_still_returns_unknown_for_unseen_messages():
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("something nobody has seen") == "unknown"
