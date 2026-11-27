@@ -1,58 +1,62 @@
-# Known test gaps (mutation scan, 2026-11-27)
+# Known test gaps
 
-Whole-project mutmut scan: 5178 mutants, 2985 killed, 1720 survived.
-Triaging every survivor removed 409 false positives (pure message strings,
-type placeholders, exit-code values, header casing) -- those are mutations
-no test should assert on.
+A whole-project mutation scan ran on 2026-11-27: 5178 mutants, 2985 killed.
+Triaging the 1720 survivors removed 409 that no test should assert on
+(message wording, type placeholders, exit codes, header casing).
 
-**1311 real gaps remain.** Each one is a behaviour change the suite does
-not notice. They are listed here rather than fixed because closing all of
-them is weeks of work; this file is the inventory so the next change to a
-module starts from evidence rather than a guess.
+**1311 real gaps remain.** A gap means: change this line and the suite
+stays green. It does not mean the code is wrong today -- it means no test
+would tell you if it broke tomorrow.
 
-## By module
+## When to worry
 
-| Module | Gaps | Share |
-| --- | ---: | ---: |
-| `cli` | 336 | 25.6% |
-| `fetch` | 175 | 13.3% |
-| `chapters` | 130 | 9.9% |
-| `transcribe` | 125 | 9.5% |
-| `frames` | 124 | 9.5% |
-| `vtt` | 102 | 7.8% |
-| `render_html` | 96 | 7.3% |
-| `summarize` | 78 | 5.9% |
-| `llm` | 61 | 4.7% |
-| `render_md` | 50 | 3.8% |
-| `local_guard` | 16 | 1.2% |
-| `textnorm` | 13 | 1.0% |
-| `render_pdf` | 2 | 0.2% |
-| `render_common` | 2 | 0.2% |
-| `errors` | 1 | 0.1% |
-| **total** | **1311** | 100% |
+Do not read the count as a to-do list. Read the module you are about to
+change, and if it is High, add a test before you touch it. That is the
+whole rule; the numbers below only tell you where to look.
 
-## Progress since the scan
+## High — fix a gap before changing this module
 
-**fetch (175 -> 175 minus the security guards now covered):**
+- `cli` (336 gaps) — 使用者直接呼叫，錯誤訊息與出口碼會外露
+- `fetch` (175 gaps) — 未鎖住的分支可能造成任意下載或路徑逃逸
+- `local_guard` (16 gaps) — 未鎖住的分支可能造成任意下載或路徑逃逸
 
-Ten tests were added for `_check_url_hostname`, `_check_size` and
-`_classify_error`. They kill 53 mutants on the allow-list inversion alone.
-Writing them also found a real defect -- `_classify_error` had no branch for
-private videos, so a private video was reported as `"unknown"`; fixed in
-6c4fd3c.
+## Medium — expect a gap, add a test with the change
 
-The remaining fetch entries below are message wording and argument lists,
-not behaviour that a test should pin.
+- `chapters` (130 gaps) — 輸出錯誤可見但不會造成損害
+- `transcribe` (125 gaps) — 逐字稿錯了，摘要也跟著錯
+- `vtt` (102 gaps) — 逐字稿錯了，摘要也跟著錯
+- `render_html` (96 gaps) — 版面或轉義錯誤會直接出現在成品
+- `summarize` (78 gaps) — 輸出錯誤可見但不會造成損害
+- `llm` (61 gaps) — 錯誤分類影響診斷，不影響輸出內容
+- `render_md` (50 gaps) — 版面或轉義錯誤會直接出現在成品
+- `textnorm` (13 gaps) — 逐字稿錯了，摘要也跟著錯
+- `render_pdf` (2 gaps) — 版面或轉義錯誤會直接出現在成品
+- `render_common` (2 gaps) — 版面或轉義錯誤會直接出現在成品
 
-## Priority
+## Low — safe to ignore until you are already in the file
 
-`fetch` first: its gaps touch the URL allow-list and the download size
-limits, so an untested branch there is a security question rather than a
-polish one. The rest are recorded, not scheduled.
+- `frames` (124 gaps) — 頂多少幾張圖，不影響文字正確性
+- `errors` (1 gaps) — 內部工具函式
+
+## What a gap is not
+
+- Not a bug. The code does what it does; nothing here is known-broken.
+- Not debt you must clear. Most will never be touched again.
+- Not a coverage number. Line coverage can be 100% and still miss every
+  branch boundary; this list is about behaviour, not lines executed.
+
+## How to close one
+
+Pick a mutant below, apply the before/after diff by hand, and watch the
+suite. If it stays green, that behaviour is untested -- write the test that
+fails on the mutant, then restore. The mutant id is stable, so a closed gap
+can be recorded by id rather than by re-running the whole scan.
 
 ## The gaps
 
-### cli (336)
+### cli — 336 gaps, 高 risk
+
+使用者直接呼叫，錯誤訊息與出口碼會外露.
 
 ```
 cli.x_build_parser__mutmut_2
@@ -105,40 +109,12 @@ cli.x_build_parser__mutmut_54
     help="對長影片警告跳過確認") | help=None)
 cli.x_build_parser__mutmut_55
     parser.add_argument("-y", "--yes", dest="yes", action="store_true", | parser.add_argument("--yes", dest="yes", action="store_true",
-cli.x_build_parser__mutmut_57
-    parser.add_argument("-y", "--yes", dest="yes", action="store_true", | parser.add_argument("-y", "--yes", action="store_true",
-cli.x_build_parser__mutmut_59
-    help="對長影片警告跳過確認") | )
-cli.x_build_parser__mutmut_61
-    parser.add_argument("-y", "--yes", dest="yes", action="store_true", | parser.add_argument("-Y", "--yes", dest="yes", action="store_true",
-cli.x_build_parser__mutmut_70
-    parser.add_argument("--no-frames", dest="no_frames", action="store_true", | parser.add_argument("--no-frames", dest=None, action="store_true",
-cli.x_build_parser__mutmut_71
-    parser.add_argument("--no-frames", dest="no_frames", action="store_true", | parser.add_argument("--no-frames", dest="no_frames", action=None,
-cli.x_build_parser__mutmut_72
-    help="跳過畫面抽樣（只產文字摘要）") | help=None)
-cli.x_build_parser__mutmut_74
-    parser.add_argument("--no-frames", dest="no_frames", action="store_true", | parser.add_argument("--no-frames", action="store_true",
-cli.x_build_parser__mutmut_75
-    parser.add_argument("--no-frames", dest="no_frames", action="store_true", | help="跳過畫面抽樣（只產文字摘要）")
-cli.x_build_parser__mutmut_76
-    help="跳過畫面抽樣（只產文字摘要）") | )
-cli.x_build_parser__mutmut_78
-    parser.add_argument("--no-frames", dest="no_frames", action="store_true", | parser.add_argument("--NO-FRAMES", dest="no_frames", action="store_true",
-cli.x_build_parser__mutmut_85
-    parser.add_argument("--whisper", dest="whisper", action="store_true", | parser.add_argument("--whisper", dest=None, action="store_true",
-cli.x_build_parser__mutmut_86
-    parser.add_argument("--whisper", dest="whisper", action="store_true", | parser.add_argument("--whisper", dest="whisper", action=None,
-cli.x_build_parser__mutmut_87
-    help="強制用本地轉錄（忽略現有字幕）") | help=None)
-cli.x_build_parser__mutmut_89
-    parser.add_argument("--whisper", dest="whisper", action="store_true", | parser.add_argument("--whisper", action="store_true",
-cli.x_build_parser__mutmut_90
-    parser.add_argument("--whisper", dest="whisper", action="store_true", | help="強制用本地轉錄（忽略現有字幕）")
-... and 296 more
+... 311 more
 ```
 
-### fetch (175)
+### fetch — 175 gaps, 高 risk
+
+未鎖住的分支可能造成任意下載或路徑逃逸.
 
 ```
 fetch.x__check_tools__mutmut_3
@@ -191,40 +167,12 @@ fetch.x__classify_error__mutmut_24
     if any(m in combined for m in ("not available in your country", "unavailable in  | if any(m in combined for m in ("not available in your country", "unavailable in 
 fetch.x__classify_error__mutmut_64
     if "unable to download" in combined or ("timeout" in combined and "connection" i | if "unable to download" in combined or ("timeout" in combined or "connection" in
-fetch.x__classify_error__mutmut_66
-    if "unable to download" in combined or ("timeout" in combined and "connection" i | if "unable to download" in combined or ("TIMEOUT" in combined and "connection" i
-fetch.x__classify_error__mutmut_67
-    if "unable to download" in combined or ("timeout" in combined and "connection" i | if "unable to download" in combined or ("timeout" not in combined and "connectio
-fetch.x__classify_error__mutmut_70
-    if "unable to download" in combined or ("timeout" in combined and "connection" i | if "unable to download" in combined or ("timeout" in combined and "connection" n
-fetch.x__classify_error__mutmut_74
-    return "unknown" | return "UNKNOWN"
-fetch.x_fetch_meta__mutmut_8
-    ["yt-dlp", "--dump-single-json", "--no-warnings", url], | ["YT-DLP", "--dump-single-json", "--no-warnings", url],
-fetch.x_fetch_meta__mutmut_12
-    ["yt-dlp", "--dump-single-json", "--no-warnings", url], | ["yt-dlp", "--dump-single-json", "--NO-WARNINGS", url],
-fetch.x_fetch_meta__mutmut_20
-    kind = _classify_error(result.stdout, result.stderr) | kind = _classify_error(result.stderr)
-fetch.x_fetch_meta__mutmut_23
-    raise FetchError(kind, result.stderr.strip() or "yt-dlp command failed") | raise FetchError(kind, None)
-fetch.x_fetch_meta__mutmut_26
-    raise FetchError(kind, result.stderr.strip() or "yt-dlp command failed") | raise FetchError(kind, result.stderr.strip() and "yt-dlp command failed")
-fetch.x_fetch_meta__mutmut_28
-    raise FetchError(kind, result.stderr.strip() or "yt-dlp command failed") | raise FetchError(kind, result.stderr.strip() or "YT-DLP COMMAND FAILED")
-fetch.x_fetch_meta__mutmut_31
-    raise FetchError("unknown", f"yt-dlp produced invalid JSON: {exc}") from exc | raise FetchError(None, f"yt-dlp produced invalid JSON: {exc}") from exc
-fetch.x_fetch_meta__mutmut_32
-    raise FetchError("unknown", f"yt-dlp produced invalid JSON: {exc}") from exc | raise FetchError("unknown", None) from exc
-fetch.x_fetch_meta__mutmut_36
-    raise FetchError("unknown", f"yt-dlp produced invalid JSON: {exc}") from exc | raise FetchError("UNKNOWN", f"yt-dlp produced invalid JSON: {exc}") from exc
-fetch.x_fetch_meta__mutmut_38
-    if not data.get("video_id"): | if not data.get(None):
-fetch.x_fetch_meta__mutmut_40
-    if not data.get("video_id"): | if not data.get("VIDEO_ID"):
-... and 135 more
+... 150 more
 ```
 
-### chapters (130)
+### chapters — 130 gaps, 中 risk
+
+輸出錯誤可見但不會造成損害.
 
 ```
 chapters.x__find_transcript_index__mutmut_1
@@ -277,40 +225,12 @@ chapters.x__convert_official__mutmut_30
     re.match(r"^<.*>$", str(meta_chapters[0].get("title", ""))) | re.match(r"^<.*>$", str(meta_chapters[0].get("title", )))
 chapters.x__convert_official__mutmut_44
     start_time = chap.get("start_time", 0) | start_time = chap.get("start_time", None)
-chapters.x__convert_official__mutmut_46
-    start_time = chap.get("start_time", 0) | start_time = chap.get("start_time", )
-chapters.x__convert_official__mutmut_49
-    start_time = chap.get("start_time", 0) | start_time = chap.get("start_time", 1)
-chapters.x__convert_official__mutmut_51
-    if i + 1 < len(filtered): | if i + 2 < len(filtered):
-chapters.x__convert_official__mutmut_54
-    next_raw = filtered[i + 1].get("start_time", start_time + 1) | next_raw = filtered[i + 1].get(None, start_time + 1)
-chapters.x__convert_official__mutmut_55
-    next_raw = filtered[i + 1].get("start_time", start_time + 1) | next_raw = filtered[i + 1].get("start_time", None)
-chapters.x__convert_official__mutmut_57
-    next_raw = filtered[i + 1].get("start_time", start_time + 1) | next_raw = filtered[i + 1].get("start_time", )
-chapters.x__convert_official__mutmut_61
-    next_raw = filtered[i + 1].get("start_time", start_time + 1) | next_raw = filtered[i + 1].get("START_TIME", start_time + 1)
-chapters.x__convert_official__mutmut_62
-    next_raw = filtered[i + 1].get("start_time", start_time + 1) | next_raw = filtered[i + 1].get("start_time", start_time - 1)
-chapters.x__convert_official__mutmut_63
-    next_raw = filtered[i + 1].get("start_time", start_time + 1) | next_raw = filtered[i + 1].get("start_time", start_time + 2)
-chapters.x__convert_official__mutmut_65
-    next_raw = chap.get("end_time", start_time + 1) | next_raw = chap.get(None, start_time + 1)
-chapters.x__convert_official__mutmut_70
-    next_raw = chap.get("end_time", start_time + 1) | next_raw = chap.get("END_TIME", start_time + 1)
-chapters.x__convert_official__mutmut_71
-    next_raw = chap.get("end_time", start_time + 1) | next_raw = chap.get("end_time", start_time - 1)
-chapters.x__convert_official__mutmut_72
-    next_raw = chap.get("end_time", start_time + 1) | next_raw = chap.get("end_time", start_time + 2)
-chapters.x__convert_official__mutmut_73
-    if next_raw <= start_time: | if next_raw < start_time:
-chapters.x__convert_official__mutmut_74
-    next_raw = start_time + 1 | next_raw = None
-... and 90 more
+... 105 more
 ```
 
-### transcribe (125)
+### transcribe — 125 gaps, 中 risk
+
+逐字稿錯了，摘要也跟著錯.
 
 ```
 transcribe.x__run_whisper__mutmut_5
@@ -363,40 +283,12 @@ transcribe.x__duration_sec__mutmut_36
     if total <= 0: | if total <= 1:
 transcribe.x__duration_sec__mutmut_37
     raise TranscribeError("音訊長度為 0") | raise TranscribeError(None)
-transcribe.x__ensure_pcm_wav__mutmut_5
-    capture_output=True, text=True, timeout=30, | capture_output=True, text=True, timeout=None,
-transcribe.x__ensure_pcm_wav__mutmut_9
-    capture_output=True, text=True, timeout=30, | )
-transcribe.x__ensure_pcm_wav__mutmut_11
-    ["ffprobe", "-v", "error", "-select_streams", "a:0", | ["FFPROBE", "-v", "error", "-select_streams", "a:0",
-transcribe.x__ensure_pcm_wav__mutmut_31
-    capture_output=True, text=True, timeout=30, | capture_output=True, text=True, timeout=31,
-transcribe.x__ensure_pcm_wav__mutmut_34
-    f"ffprobe 無法讀取音訊：{audio.name}；stderr={probe.stderr.strip()[:200]}" | None
-transcribe.x__ensure_pcm_wav__mutmut_35
-    f"ffprobe 無法讀取音訊：{audio.name}；stderr={probe.stderr.strip()[:200]}" | f"ffprobe 無法讀取音訊：{audio.name}；stderr={probe.stderr.strip()[:201]}"
-transcribe.x__ensure_pcm_wav__mutmut_37
-    raise NoAudioTrack(f"檔案無音軌：{audio.name}") | raise NoAudioTrack(None)
-transcribe.x__ensure_pcm_wav__mutmut_43
-    raise TranscribeError(f"ffprobe 輸出格式異常：{probe.stdout!r}") | raise TranscribeError(None)
-transcribe.x__ensure_pcm_wav__mutmut_44
-    if parts[:3] == ["pcm_s16le", "16000", "1"]: | if parts[:4] == ["pcm_s16le", "16000", "1"]:
-transcribe.x__ensure_pcm_wav__mutmut_47
-    if parts[:3] == ["pcm_s16le", "16000", "1"]: | if parts[:3] == ["PCM_S16LE", "16000", "1"]:
-transcribe.x__ensure_pcm_wav__mutmut_54
-    target = workdir / (audio.stem + "_pcm.wav") | target = workdir / (audio.stem + "_PCM.WAV")
-transcribe.x__ensure_pcm_wav__mutmut_56
-    capture_output=True, timeout=300, check=True, | capture_output=None, timeout=300, check=True,
-transcribe.x__ensure_pcm_wav__mutmut_57
-    capture_output=True, timeout=300, check=True, | capture_output=True, timeout=None, check=True,
-transcribe.x__ensure_pcm_wav__mutmut_58
-    capture_output=True, timeout=300, check=True, | capture_output=True, timeout=300, check=None,
-transcribe.x__ensure_pcm_wav__mutmut_60
-    capture_output=True, timeout=300, check=True, | timeout=300, check=True,
-... and 85 more
+... 100 more
 ```
 
-### frames (124)
+### frames — 124 gaps, 低 risk
+
+頂多少幾張圖，不影響文字正確性.
 
 ```
 frames.x__dense_timestamps__mutmut_1
@@ -449,40 +341,12 @@ frames.x__cue_timestamps__mutmut_52
     ts.append(round(t, 6)) | ts.append(round(t, ))
 frames.x__cue_timestamps__mutmut_53
     ts.append(round(t, 6)) | ts.append(round(t, 7))
-frames.x_pick_timestamps__mutmut_12
-    candidates = [start + 3.0, (start + end) / 2.0, end - 3.0] | candidates = [start + 4.0, (start + end) / 2.0, end - 3.0]
-frames.x_pick_timestamps__mutmut_13
-    candidates = [start + 3.0, (start + end) / 2.0, end - 3.0] | candidates = [start + 3.0, (start + end) * 2.0, end - 3.0]
-frames.x_pick_timestamps__mutmut_14
-    candidates = [start + 3.0, (start + end) / 2.0, end - 3.0] | candidates = [start + 3.0, (start - end) / 2.0, end - 3.0]
-frames.x_pick_timestamps__mutmut_15
-    candidates = [start + 3.0, (start + end) / 2.0, end - 3.0] | candidates = [start + 3.0, (start + end) / 3.0, end - 3.0]
-frames.x_pick_timestamps__mutmut_16
-    candidates = [start + 3.0, (start + end) / 2.0, end - 3.0] | candidates = [start + 3.0, (start + end) / 2.0, end + 3.0]
-frames.x_pick_timestamps__mutmut_17
-    candidates = [start + 3.0, (start + end) / 2.0, end - 3.0] | candidates = [start + 3.0, (start + end) / 2.0, end - 4.0]
-frames.x_pick_timestamps__mutmut_28
-    if start < t <= end and round(t, 6) not in ts: | if start < t <= end or round(t, 6) not in ts:
-frames.x_pick_timestamps__mutmut_29
-    if start < t <= end and round(t, 6) not in ts: | if start <= t <= end and round(t, 6) not in ts:
-frames.x_pick_timestamps__mutmut_32
-    if start < t <= end and round(t, 6) not in ts: | if start < t <= end and round(t, None) not in ts:
-frames.x_pick_timestamps__mutmut_33
-    if start < t <= end and round(t, 6) not in ts: | if start < t <= end and round(6) not in ts:
-frames.x_pick_timestamps__mutmut_34
-    if start < t <= end and round(t, 6) not in ts: | if start < t <= end and round(t, ) not in ts:
-frames.x_pick_timestamps__mutmut_35
-    if start < t <= end and round(t, 6) not in ts: | if start < t <= end and round(t, 7) not in ts:
-frames.x_pick_timestamps__mutmut_39
-    ts.append(round(t, 6)) | ts.append(round(t, None))
-frames.x_pick_timestamps__mutmut_41
-    ts.append(round(t, 6)) | ts.append(round(t, ))
-frames.x_pick_timestamps__mutmut_42
-    ts.append(round(t, 6)) | ts.append(round(t, 7))
-... and 84 more
+... 99 more
 ```
 
-### vtt (102)
+### vtt — 102 gaps, 中 risk
+
+逐字稿錯了，摘要也跟著錯.
 
 ```
 vtt.x__parse_time_standard__mutmut_3
@@ -535,40 +399,12 @@ vtt.x__merge_duplicate_rows__mutmut_73
     prev["text"] = (prev["text"].rstrip() + (" " + tail if tail and _is_spaced(prev[ | prev["text"] = (prev["text"].rstrip() + (" " + tail if (tail and _is_spaced(prev
 vtt.x__merge_duplicate_rows__mutmut_74
     prev["text"] = (prev["text"].rstrip() + (" " + tail if tail and _is_spaced(prev[ | prev["text"] = (prev["text"].rstrip() + (" " + tail if (tail and _is_spaced(prev
-vtt.x__merge_duplicate_rows__mutmut_77
-    prev["text"] = (prev["text"].rstrip() + (" " + tail if tail and _is_spaced(prev[ | prev["text"] = (prev["text"].rstrip() + (" " + tail if tail or _is_spaced(prev["
-vtt.x__is_single_cjk__mutmut_1
-    return len(word) == 1 and not word.isascii() | return len(word) == 1 or not word.isascii()
-vtt.x_parse_vtt__mutmut_6
-    i = 0 | i = 1
-vtt.x_parse_vtt__mutmut_26
-    if cue.get("_lines", 1) > 1:      # 多行不可能是署名 | if cue.get("_lines", None) > 1:      # 多行不可能是署名
-vtt.x_parse_vtt__mutmut_28
-    if cue.get("_lines", 1) > 1:      # 多行不可能是署名 | if cue.get("_lines", ) > 1:      # 多行不可能是署名
-vtt.x_parse_vtt__mutmut_31
-    if cue.get("_lines", 1) > 1:      # 多行不可能是署名 | if cue.get("_lines", 2) > 1:      # 多行不可能是署名
-vtt.x_parse_vtt__mutmut_53
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("WEBVTT") or line.startswith("Kind:") and line.startswith("La
-vtt.x_parse_vtt__mutmut_54
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("WEBVTT") and line.startswith("Kind:") or line.startswith("La
-vtt.x_parse_vtt__mutmut_57
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("webvtt") or line.startswith("Kind:") or line.startswith("Lan
-vtt.x_parse_vtt__mutmut_60
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("WEBVTT") or line.startswith("kind:") or line.startswith("Lan
-vtt.x_parse_vtt__mutmut_61
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("WEBVTT") or line.startswith("KIND:") or line.startswith("Lan
-vtt.x_parse_vtt__mutmut_64
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("lan
-vtt.x_parse_vtt__mutmut_65
-    if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("Lan | if line.startswith("WEBVTT") or line.startswith("Kind:") or line.startswith("LAN
-vtt.x_parse_vtt__mutmut_68
-    i += 1 | i += 2
-vtt.x_parse_vtt__mutmut_81
-    pending = {"start": timing[0], "end": timing[1], "text": ""} | pending = {"start": timing[0], "end": timing[1], "TEXT": ""}
-... and 62 more
+... 77 more
 ```
 
-### render_html (96)
+### render_html — 96 gaps, 中 risk
+
+版面或轉義錯誤會直接出現在成品.
 
 ```
 render_html.x__fmt_time__mutmut_10
@@ -621,40 +457,12 @@ render_html.x__build_chapter_section__mutmut_43
     text = str(chapter.get("text", "") or "") | text = None
 render_html.x__build_chapter_section__mutmut_44
     text = str(chapter.get("text", "") or "") | text = str(None)
-render_html.x__build_chapter_section__mutmut_45
-    text = str(chapter.get("text", "") or "") | text = str(chapter.get("text", "") and "")
-render_html.x__build_chapter_section__mutmut_46
-    text = str(chapter.get("text", "") or "") | text = str(chapter.get(None, "") or "")
-render_html.x__build_chapter_section__mutmut_47
-    text = str(chapter.get("text", "") or "") | text = str(chapter.get("text", None) or "")
-render_html.x__build_chapter_section__mutmut_48
-    text = str(chapter.get("text", "") or "") | text = str(chapter.get("") or "")
-render_html.x__build_chapter_section__mutmut_49
-    text = str(chapter.get("text", "") or "") | text = str(chapter.get("text", ) or "")
-render_html.x__build_chapter_section__mutmut_51
-    text = str(chapter.get("text", "") or "") | text = str(chapter.get("TEXT", "") or "")
-render_html.x__build_chapter_section__mutmut_55
-    parts.append(f"<p>{_escape_html(text)}</p>") | parts.append(f"<p>{_escape_html(None)}</p>")
-render_html.x__build_chapter_section__mutmut_63
-    parts.append(f'<p class="en">{_escape_html(str(en))}</p>') | parts.append(f'<p class="en">{_escape_html(None)}</p>')
-render_html.x__build_chapter_section__mutmut_64
-    parts.append(f'<p class="en">{_escape_html(str(en))}</p>') | parts.append(f'<p class="en">{_escape_html(str(None))}</p>')
-render_html.x__build_chapter_section__mutmut_67
-    parts.append("</section>") | parts.append("</SECTION>")
-render_html.x__build_toc__mutmut_7
-    title = _escape_html(str(chapter.get("title", "") or "")) | title = None
-render_html.x__build_toc__mutmut_8
-    title = _escape_html(str(chapter.get("title", "") or "")) | title = _escape_html(None)
-render_html.x__build_toc__mutmut_9
-    title = _escape_html(str(chapter.get("title", "") or "")) | title = _escape_html(str(None))
-render_html.x__build_toc__mutmut_10
-    title = _escape_html(str(chapter.get("title", "") or "")) | title = _escape_html(str(chapter.get("title", "") and ""))
-render_html.x__build_toc__mutmut_11
-    title = _escape_html(str(chapter.get("title", "") or "")) | title = _escape_html(str(chapter.get(None, "") or ""))
-... and 56 more
+... 71 more
 ```
 
-### summarize (78)
+### summarize — 78 gaps, 中 risk
+
+輸出錯誤可見但不會造成損害.
 
 ```
 summarize.x__violates_en__mutmut_2
@@ -707,40 +515,12 @@ summarize.x__build_overall_prompt__mutmut_19
     lines.append(f"{i}. {c.get('zh', '')}") | lines.append(f"{i}. {c.get('zh', None)}")
 summarize.x__build_overall_prompt__mutmut_21
     lines.append(f"{i}. {c.get('zh', '')}") | lines.append(f"{i}. {c.get('zh', )}")
-summarize.x__build_overall_prompt__mutmut_24
-    lines.append(f"{i}. {c.get('zh', '')}") | lines.append(f"{i}. {c.get('zh', 'XXXX')}")
-summarize.x__summarize_zh__mutmut_3
-    if not zh or not zh.strip(): | if not zh and not zh.strip():
-summarize.x__summarize_zh__mutmut_6
-    raise SummaryError("章節摘要為空字串") | raise SummaryError(None)
-summarize.x__summarize_zh__mutmut_14
-    raise SummaryError("摘要去掉評價句後為空") | raise SummaryError(None)
-summarize.x__summarize_zh__mutmut_16
-    retry_prompt = ( | prompt
-summarize.x__summarize_zh__mutmut_21
-    zh = llm_call(retry_prompt) | zh = llm_call(None)
-summarize.x__summarize_zh__mutmut_22
-    if not zh or not zh.strip(): | if not zh and not zh.strip():
-summarize.x__summarize_zh__mutmut_25
-    raise SummaryError("章節摘要為空字串") | raise SummaryError(None)
-summarize.x__summarize_zh__mutmut_30
-    raise SummaryError(f"摘要仍含缺席申報：{zh[:40]}") | raise SummaryError(f"摘要仍含缺席申報：{zh[:41]}")
-summarize.x__summarize_zh__mutmut_34
-    raise SummaryError("摘要去掉評價句後為空") | raise SummaryError(None)
-summarize.x__translate_en__mutmut_4
-    for attempt in range(2): | for attempt in range(3):
-summarize.x__translate_en__mutmut_7
-    if not en or not en.strip(): | if not en and not en.strip():
-summarize.x__translate_en__mutmut_10
-    if attempt == 1: | if attempt != 1:
-summarize.x__translate_en__mutmut_11
-    if attempt == 1: | if attempt == 2:
-summarize.x__translate_en__mutmut_12
-    raise SummaryError("英文摘要為空字串") | raise SummaryError(None)
-... and 38 more
+... 53 more
 ```
 
-### llm (61)
+### llm — 61 gaps, 中 risk
+
+錯誤分類影響診斷，不影響輸出內容.
 
 ```
 llm.x_assert_local__mutmut_5
@@ -793,40 +573,12 @@ llm.x_chat__mutmut_29
     temperature if temperature is not None else DEFAULT_TEMPERATURE | temperature if temperature is None else DEFAULT_TEMPERATURE
 llm.x_chat__mutmut_31
     "par": par if par is not None else DEFAULT_PAR, | "PAR": par if par is not None else DEFAULT_PAR,
-llm.x_chat__mutmut_32
-    "par": par if par is not None else DEFAULT_PAR, | "par": par if (par is not None) and False else DEFAULT_PAR,
-llm.x_chat__mutmut_33
-    "par": par if par is not None else DEFAULT_PAR, | "par": par if (par is not None) or True else DEFAULT_PAR,
-llm.x_chat__mutmut_34
-    "par": par if par is not None else DEFAULT_PAR, | "par": par if par is None else DEFAULT_PAR,
-llm.x_chat__mutmut_35
-    req = urllib.request.Request( | url,
-llm.x_chat__mutmut_37
-    data=json.dumps(payload).encode("utf-8"), | data=None,
-llm.x_chat__mutmut_40
-    data=json.dumps(payload).encode("utf-8"),
-llm.x_chat__mutmut_41
-    headers={"Content-Type": "application/json"}, | )
-llm.x_chat__mutmut_43
-    data=json.dumps(payload).encode("utf-8"), | data=json.dumps(None).encode("utf-8"),
-llm.x_chat__mutmut_45
-    data=json.dumps(payload).encode("utf-8"), | data=json.dumps(payload).encode("UTF-8"),
-llm.x_chat__mutmut_48
-    headers={"Content-Type": "application/json"}, | headers={"CONTENT-TYPE": "application/json"},
-llm.x_chat__mutmut_50
-    headers={"Content-Type": "application/json"}, | headers={"Content-Type": "APPLICATION/JSON"},
-llm.x_chat__mutmut_51
-    effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT | effective_timeout = None
-llm.x_chat__mutmut_52
-    effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT | effective_timeout = timeout if (timeout is not None) and False else DEFAULT_TIME
-llm.x_chat__mutmut_53
-    effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT | effective_timeout = timeout if (timeout is not None) or True else DEFAULT_TIMEOU
-llm.x_chat__mutmut_54
-    effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT | effective_timeout = timeout if timeout is None else DEFAULT_TIMEOUT
-... and 21 more
+... 36 more
 ```
 
-### render_md (50)
+### render_md — 50 gaps, 中 risk
+
+版面或轉義錯誤會直接出現在成品.
 
 ```
 render_md.x__fmt_range__mutmut_6
@@ -879,40 +631,12 @@ render_md.x__render_chapter__mutmut_31
     float(chapter.get("end", 0) or 0), | float(chapter.get("end", None) or 0),
 render_md.x__render_chapter__mutmut_33
     float(chapter.get("end", 0) or 0), | float(chapter.get("end", ) or 0),
-render_md.x__render_chapter__mutmut_36
-    float(chapter.get("end", 0) or 0), | float(chapter.get("end", 1) or 0),
-render_md.x__render_chapter__mutmut_37
-    float(chapter.get("end", 0) or 0), | float(chapter.get("end", 0) or 1),
-render_md.x__render_chapter__mutmut_39
-    zh = str(chapter.get("zh", "") or "") | zh = str(None)
-render_md.x__render_chapter__mutmut_40
-    zh = str(chapter.get("zh", "") or "") | zh = str(chapter.get("zh", "") and "")
-render_md.x__render_chapter__mutmut_41
-    zh = str(chapter.get("zh", "") or "") | zh = str(chapter.get(None, "") or "")
-render_md.x__render_chapter__mutmut_42
-    zh = str(chapter.get("zh", "") or "") | zh = str(chapter.get("zh", None) or "")
-render_md.x__render_chapter__mutmut_43
-    zh = str(chapter.get("zh", "") or "") | zh = str(chapter.get("") or "")
-render_md.x__render_chapter__mutmut_44
-    zh = str(chapter.get("zh", "") or "") | zh = str(chapter.get("zh", ) or "")
-render_md.x__render_chapter__mutmut_46
-    zh = str(chapter.get("zh", "") or "") | zh = str(chapter.get("ZH", "") or "")
-render_md.x_render_markdown__mutmut_5
-    raise RenderError("meta 缺少必要欄位：id") | raise RenderError(None)
-render_md.x_render_markdown__mutmut_7
-    raise RenderError("meta 缺少必要欄位：id") | raise RenderError("META 缺少必要欄位：ID")
-render_md.x_render_markdown__mutmut_15
-    title = meta.get("title", "untitled") or "untitled" | title = meta.get("title", None) or "untitled"
-render_md.x_render_markdown__mutmut_17
-    title = meta.get("title", "untitled") or "untitled" | title = meta.get("title", ) or "untitled"
-render_md.x_render_markdown__mutmut_30
-    out_dir = Path(outdir) if outdir is not None else Path.cwd() | out_dir = Path(outdir) if (outdir is not None) and False else Path.cwd()
-render_md.x_render_markdown__mutmut_31
-    out_dir = Path(outdir) if outdir is not None else Path.cwd() | out_dir = Path(outdir) if (outdir is not None) or True else Path.cwd()
-... and 10 more
+... 25 more
 ```
 
-### local_guard (16)
+### local_guard — 16 gaps, 高 risk
+
+未鎖住的分支可能造成任意下載或路徑逃逸.
 
 ```
 local_guard.x__normalize_netloc__mutmut_10
@@ -949,7 +673,9 @@ local_guard.x_enforce_local_only__mutmut_8
     lines = ["local-only guard: configuration is not compliant:"] | lines = ["LOCAL-ONLY GUARD: CONFIGURATION IS NOT COMPLIANT:"]
 ```
 
-### textnorm (13)
+### textnorm — 13 gaps, 中 risk
+
+逐字稿錯了，摘要也跟著錯.
 
 ```
 textnorm.x__is_cjk__mutmut_4
@@ -980,7 +706,9 @@ textnorm.x_normalize_punct__mutmut_44
     left_ok = bool(lch) and (_is_cjk(lch) or lch in _CLOSING) | left_ok = bool(lch) and (_is_cjk(lch) or lch not in _CLOSING)
 ```
 
-### render_pdf (2)
+### render_pdf — 2 gaps, 中 risk
+
+版面或轉義錯誤會直接出現在成品.
 
 ```
 render_pdf.x__image_src__mutmut_4
@@ -989,7 +717,9 @@ render_pdf.x__image_src__mutmut_8
     return "file://" + str(Path(s).resolve()) | return "file://" + str(None)
 ```
 
-### render_common (2)
+### render_common — 2 gaps, 中 risk
+
+版面或轉義錯誤會直接出現在成品.
 
 ```
 render_common.x_is_chinese_chapter__mutmut_5
@@ -998,7 +728,9 @@ render_common.x_is_chinese_chapter__mutmut_7
     lang = str(chapter.get("lang", "") or "") | lang = str(chapter.get("lang", ) or "")
 ```
 
-### errors (1)
+### errors — 1 gaps, 低 risk
+
+內部工具函式.
 
 ```
 errors.xǁCLIErrorǁ__init____mutmut_2
