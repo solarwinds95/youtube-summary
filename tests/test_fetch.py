@@ -1240,3 +1240,134 @@ def test_fetch_video_chain_caps_height_before_bare_bestvideo(monkeypatch, tmp_pa
     parts = chain.split("/")
     assert any("height<=1080" in p for p in parts), parts
     assert parts[-1] == "bestvideo"
+
+
+# ── 安全相關：突變描描找到的缺口 ──────────────────
+
+def test_check_url_hostname_rejects_non_http_scheme():
+    """非 http/https 協定必須拒絕。"""
+    from youtube_summary.fetch import _check_url_hostname
+
+    assert not _check_url_hostname("ftp://youtube.com/x")
+    assert not _check_url_hostname("file:///etc/passwd")
+    assert not _check_url_hostname("javascript:alert(1)")
+
+
+def test_check_url_hostname_https_and_http_both_ok():
+    """兩種協定都該放行（同一個白名單域名）。"""
+    from youtube_summary.fetch import _check_url_hostname
+
+    assert _check_url_hostname("https://www.youtube.com/watch?v=x")
+    assert _check_url_hostname("http://www.youtube.com/watch?v=x")
+
+
+def test_check_size_boundary_is_exclusive():
+    """size == limit 不該 raise（邊界是 >，不是 >=）。"""
+    import tempfile
+    from pathlib import Path
+
+    from youtube_summary.fetch import _check_size
+
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "x.bin"
+        f.write_bytes(b"x" * 100)
+        _check_size(f, 100, "test")
+
+
+def test_check_size_raises_one_byte_over():
+    import tempfile
+    from pathlib import Path
+
+    import pytest
+
+    from youtube_summary.errors import FetchError
+    from youtube_summary.fetch import _check_size
+
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "x.bin"
+        f.write_bytes(b"x" * 101)
+        with pytest.raises(FetchError) as exc:
+            _check_size(f, 100, "test")
+        assert exc.value.kind == "too_large"
+
+
+def test_check_size_message_uses_megabytes():
+    """錯誤訊息要換算成 MB，不是原始 bytes。"""
+    import tempfile
+    from pathlib import Path
+
+    import pytest
+
+    from youtube_summary.errors import FetchError
+    from youtube_summary.fetch import _check_size
+
+    with tempfile.TemporaryDirectory() as td:
+        f = Path(td) / "x.bin"
+        f.write_bytes(b"x" * (2 * 1024 * 1024))
+        with pytest.raises(FetchError) as exc:
+            _check_size(f, 1024 * 1024, "test")
+        assert "2MB" in str(exc.value)
+
+
+def test_classify_error_timeout_needs_both_words():
+    """timeout 單獨出現不算 network error，需要搭配 connection。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("connection timeout") == "network"
+    # 只有 timeout，沒有 connection → 不該分類為 network
+    assert _classify_error("some random timeout thing") != "network"
+
+
+def test_classify_error_age_restricted():
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("Sign in to confirm your age") == "age_restricted"
+
+
+def test_classify_error_geo_blocked():
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("not available in your country") == "geo_blocked"
+
+
+def test_classify_error_private_video():
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("Private video") == "private"
+
+
+def test_classify_error_unknown_fallback_is_lowercase():
+    """未知錯誤回 "unknown"，大小寫固定（下游依賴這個值）。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("something nobody has seen") == "unknown"
+
+
+def test_require_allowed_url_raises_with_kind():
+    import pytest
+
+    from youtube_summary.errors import FetchError
+    from youtube_summary.fetch import _require_allowed_url
+
+    with pytest.raises(FetchError) as exc:
+        _require_allowed_url("https://evil.com/x")
+    assert exc.value.kind == "invalid_url"
+
+
+def test_classify_error_private_variants():
+    """私密影片的多種說法都要歸類為 private。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("Private video") == "private"
+    assert _classify_error("This video is private") == "private"
+    assert _classify_error("ERROR: Private video. Sign in if you've been granted access" ) == "private"
+
+
+def test_classify_error_private_does_not_swallow_other_kinds():
+    """加了 private 分支不能把其他分類吃跑。"""
+    from youtube_summary.fetch import _classify_error
+
+    assert _classify_error("Sign in to confirm your age") == "age_restricted"
+    assert _classify_error("not available in your country") == "geo_blocked"
+    assert _classify_error("Private video") == "private"
+    assert _classify_error("totally unrecognised") == "unknown"

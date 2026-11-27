@@ -102,6 +102,8 @@ def _classify_error(stdout: str, stderr: str = "") -> str:
         return "bot_check"
     if any(m in combined for m in ("longer than", "maximum duration", "video is too long")):
         return "too_long"
+    if any(m in combined for m in ("private video", "video is private", "is private")):
+        return "private"
     if "unable to download" in combined or ("timeout" in combined and "connection" in combined):
         return "network"
     return "unknown"
