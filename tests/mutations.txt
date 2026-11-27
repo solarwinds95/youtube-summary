@@ -11,7 +11,6 @@ src/youtube_summary/vtt.py|    if end < start:\n        raise ValueError(f"cue e
 src/youtube_summary/vtt.py|    if not end_str:\n        raise ValueError(f"timing line is missing an end time: {line!r}")|    if not end_str:\n        return None
 # ── vtt: 標籤清除 ──
 src/youtube_summary/vtt.py|    text = re.sub(r"<\d{1,2}:\d{2}(?::\d{2})?\.\d{3}>", "\x00", text)|    text = text
-src/youtube_summary/vtt.py|    text = re.sub(r"</?(?:c|b|i|u|ruby|rt|v|lang)(?:\.[^ >]+)?(?:\s[^>]*)?>", "\x00", text)|    text = text
 # ── vtt: cue 收集 ──
 src/youtube_summary/vtt.py|        timing = _parse_timing_line(line)\n        if timing is not None:\n            flush()|        timing = _parse_timing_line(line)\n        if timing is not None:
 src/youtube_summary/vtt.py|        body = _strip_html_and_time_markers(" ".join(buffer)).strip()\n        if body:|        body = _strip_html_and_time_markers(" ".join(buffer)).strip()\n        if True:
@@ -31,32 +30,24 @@ src/youtube_summary/vtt.py|    if result.returncode != 0:|    if False:
 # ── 合併時保留雙方內容（Haiku 第 4 輪）──
 src/youtube_summary/vtt.py|        tail_words = _words_with_spans(cue["text"])[overlap:]|        tail_words = []
 # ── CJK 逐字分詞（中文才能合併）──
-src/youtube_summary/vtt.py|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]|[0-9A-Za-z]+")|_WORD_RE = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]+|[0-9A-Za-z]+")
 
 # ── ticket 03: fetch layer ──
 src/youtube_summary/fetch.py|        ["yt-dlp", "--dump-single-json", "--no-warnings", url],|        ["yt-dlp", url],
 src/youtube_summary/fetch.py|            if _means_no_subtitles(result.stderr.lower()):\n                return None|            if False:\n                return None
 src/youtube_summary/fetch.py|    if "sign in to confirm your age" in combined:\n        return "age_restricted"|    if False:\n        return "age_restricted"
-src/youtube_summary/fetch.py|        f"best[height<={max_height}][ext=mp4]",|        "-f", "best",
+src/youtube_summary/fetch.py|        f"bestvideo[height<={max_height}][ext=mp4]",|        "-f", "best",
 src/youtube_summary/fetch.py|    if shutil.which(name) is None:\n            missing.append(name)|    if False:\n            missing.append(name)
 src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir
 src/youtube_summary/fetch.py|        produced = sorted(job_dir.glob("*.vtt"))|        produced = sorted(outdir.glob("*.vtt"))# ── 三票整體審查補的（2026-11-20）──
 src/youtube_summary/fetch.py|    if any(m in combined for m in ("longer than", "maximum duration", "video is too long")):\n        return "too_long"|    if False:\n        return "too_long"
 src/youtube_summary/fetch.py|        raise FetchError("unknown", f"ffmpeg re-encode failed: {ff.stderr.strip()}")|        raise FetchError("no_audio", f"ffmpeg re-encode failed: {ff.stderr.strip()}")
 # ── ticket 03: fetch layer S1-S5 mutations ──
-src/youtube_summary/fetch.py|        ["yt-dlp", "--dump-single-json", "--no-warnings", url],|        ["yt-dlp", url],
-src/youtube_summary/fetch.py|            if _means_no_subtitles(result.stderr.lower()):\n                return None|            if False:\n                return None
-src/youtube_summary/fetch.py|    if "sign in to confirm your age" in combined:\n        return "age_restricted"|    if False:\n        return "age_restricted"
-src/youtube_summary/fetch.py|        f"best[height<={max_height}][ext=mp4]",|        "-f", "best",
-src/youtube_summary/fetch.py|    if shutil.which(name) is None:\n            missing.append(name)|    if False:\n            missing.append(name)
-src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir
 src/youtube_summary/fetch.py|        produced = sorted(job_dir.glob("*.vtt"))|        produced = sorted(outdir.glob("*.vtt"))
 # ── S1: URL hostname whitelist exact match mutation ──
 src/youtube_summary/fetch.py|    return hostname in ALLOWED_URL_HOSTS|        return hostname.endswith(ALLOWED_URL_HOSTS.pop())
 # ── S2: _reported_path job_dir parameter mutation ──
-src/youtube_summary/fetch.py|def _reported_path(stdout: str, job_dir: str | Path) -> Path | None:|def _reported_path(stdout: str) -> Path | None:
 # ── S3: max-filesize mutation ──
-src/youtube_summary/fetch.py|        "yt-dlp",\n        "-x",|        "yt-dlp",\n        "-x", "--audio-format", "wav", "--max-filesize", "500M"
+src/youtube_summary/fetch.py|            "--max-filesize", "500M",\n|
 # ── S4: tempfile.mkdtemp mutation ──
 src/youtube_summary/fetch.py|    job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))|    job_dir = outdir / "fixed"
 # ── S5: original.unlink() mutation ──
