@@ -10,6 +10,7 @@ from . import llm
 
 
 from .errors import SummaryError
+from .render_common import is_chinese_lang
 _PROVENANCE_WARNINGS: dict[str, str | None] = {
     "auto": "⚠️ 本摘要基於 YouTube 自動字幕，數字與專有名詞可能有誤",
     "whisper": "ℹ️ 本摘要基於本地語音轉錄，可能有辨識誤差",
@@ -21,10 +22,6 @@ _PROVENANCE_WARNINGS: dict[str, str | None] = {
 def _provenance_warning(provenance: str) -> str | None:
     """回傳對應來源的警告訊息；manual 為 None，未知來源亦回 None。"""
     return _PROVENANCE_WARNINGS.get(provenance)
-
-
-def _is_chinese_lang(lang: str) -> bool:
-    return lang.lower().startswith("zh")
 
 
 # ── 輸出衛生：模型會申報缺席、會自帶譯註 ────────────────────
@@ -210,7 +207,7 @@ def summarize_chapter(chapter: dict, lang: str,
     if llm_call is None:
         llm_call = llm.chat
 
-    want_english = not _is_chinese_lang(lang)
+    want_english = not is_chinese_lang(lang)
     prompt = _build_chapter_prompt(chapter, lang)
 
     zh = _summarize_zh(prompt, llm_call)
@@ -255,7 +252,7 @@ def add_english(chapters: list[dict],
         new_chapter = dict(chapter)
         lang = chapter.get("lang", "zh")
 
-        if _is_chinese_lang(lang):
+        if is_chinese_lang(lang):
             new_chapter["en"] = None
             result.append(new_chapter)
             continue

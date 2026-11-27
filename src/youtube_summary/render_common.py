@@ -1,15 +1,16 @@
-"""Shared helpers for the three renderers.
+"""Shared helpers for the renderers and the summariser.
 
-render_md / render_pdf / render_html 各自複製了一份 _slugify 與 _is_chinese。
-複製的版本會漂移：_slugify('') 在 md 回空字串、在 pdf 回 'untitled'，
-所以無名影片在 md 會得到 "abc123-.md"。集中在這裡，行為只有一種。
+Slug generation, time formatting, and the Chinese-language test used to be
+copied into each module. The copies drifted -- _slugify('') returned an empty
+string in render_md but 'untitled' in render_pdf, so an untitled video got
+the filename "abc123-.md" -- and now live here, one implementation each.
 """
 
 from __future__ import annotations
 
 import re
 
-__all__ = ["slugify", "is_chinese_chapter", "fmt_time", "fmt_range"]
+__all__ = ["slugify", "is_chinese_lang", "is_chinese_chapter", "fmt_time", "fmt_range"]
 
 # 保留 CJK、英數、連字符；其餘換成連字符。
 _NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+", re.UNICODE)
@@ -29,10 +30,19 @@ def slugify(text: str, fallback: str = "untitled") -> str:
     return s or fallback
 
 
+def is_chinese_lang(lang: str) -> bool:
+    """True for zh and any zh-* variant (zh-TW, zh-Hans, ZH-Hant).
+
+    Prefix rather than exact match because summarise.py sees whatever the
+    source declared -- zh, zh-TW, zh-Hant -- and all of them mean the text is
+    already Chinese and no translation pass is needed.
+    """
+    return str(lang or "").lower().startswith("zh")
+
+
 def is_chinese_chapter(chapter: dict) -> bool:
     """True when the chapter's source language is Chinese."""
-    lang = str(chapter.get("lang", "") or "")
-    return lang.lower().startswith("zh")
+    return is_chinese_lang(chapter.get("lang", ""))
 
 
 def fmt_time(seconds: float, force_hours: bool = False) -> str:
