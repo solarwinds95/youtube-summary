@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import shutil
+import traceback
 import time
 from datetime import datetime, timezone
 from pathlib import Path
@@ -73,9 +74,17 @@ def parse_formats(raw: str) -> list[str]:
 
 
 def _check_disk_space(path: Path, required_mb: int = _REQUIRED_MB) -> None:
-    """磁碟空間不足時抛 CLIError。"""
+    """磁碟空間不足時抛 CLIError。
+
+    path 可能還不存在（呼叫端隨後才 mkdir），所以往上找第一個
+    既存的祖先。直接對不存在的路徑呼叫 shutil.disk_usage 會抛
+    ENOENT，讓「目錄沒建」偽裝成「讀不到磁碟」。
+    """
+    probe = Path(path)
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
     try:
-        free_mb = shutil.disk_usage(path).free // (1024 * 1024)
+        free_mb = shutil.disk_usage(probe).free // (1024 * 1024)
     except OSError as exc:
         raise CLIError(f"無法讀取磁碟空間：{exc}") from exc
     if free_mb < required_mb:
@@ -362,7 +371,15 @@ def main(argv=None) -> int:
 
     # 從 URL 提取 video_id
     m = re.search(r"(?:v=|/)([0-9A-Za-z_-]{11})", args.url)
-    video_id = m.group(1) if m else "unknown"
+    if m is None:
+        # 不要退化成 "unknown"：check_reuse 會 glob "unknown-*.md"，把先前
+        # 跑過的非 YouTube 殘檔誤認為「這支已存在」而直接跳過。
+        msg = f"無法從 URL 取出 video id：{args.url}"
+        Path(output_dir).mkdir(parents=True, exist_ok=True)
+        record_failure(output_dir, args.url, "unknown", msg, "invalid_url")
+        print(msg, file=sys.stderr)
+        return 1
+    video_id = m.group(1)
 
     # 重複檢查
     existing = check_reuse(output_dir, video_id, args.force)
@@ -386,20 +403,24 @@ def main(argv=None) -> int:
     tmp_root = Path(output_dir) / ".tmp" / video_id
     keep_temp = args.keep_temp
 
-    if args.stage == "frames":
-        return _run_frames_stage(args.url, output_dir, video_id, opts)
-
-    # 預設：text 階段（全流程）
     try:
+        if args.stage == "frames":
+            return _run_frames_stage(args.url, output_dir, video_id, opts)
+
+        # 預設：text 階段（全流程）
         result = run_pipeline(args.url, opts, tmp_root, output_dir)
     except CLIError as e:
         record_failure(output_dir, args.url, video_id, str(e), e.kind)
         return 1
     except Exception as e:
+        # 寬恕地接住是為了讓 CLI 有友善的結束碼，但 bug 不能被靜默：
+        # 沒有 traceback 的話，程式錯誤（KeyError/TypeError）跟環境錯誤
+        # （網路逾時）在 failures.jsonl 裡長得一模一樣。
         record_failure(output_dir, args.url, video_id, str(e), "unknown")
+        traceback.print_exc()
         return 1
     finally:
-        # 層 2：成功後清理 tmp dir（除非 --keep-temp）
+        # 層 2：清理 tmp dir（除非 --keep-temp）。frames 分支也走這裡。
         if not keep_temp:
             shutil.rmtree(tmp_root, ignore_errors=True)
 

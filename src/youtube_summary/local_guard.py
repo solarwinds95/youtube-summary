@@ -139,7 +139,7 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
       * 模型級 `fallbacks` 欄位會被檢查作為額外端點：
         - 當 primary 在本地時，fallbacks 必須也為本地端點。
         - fallbacks 列舉於 model.primary 之下，格式為 url 清單。
-      * output_dir 必須為存在的 local directory 且在 ALLOWED_OUTPUT_DIRS white list 中。
+      * output_dir 必須落在 ALLOWED_OUTPUT_DIRS 白名單內；不要求目錄已存在（呼叫端負責建立）。
 
     Violation messages format:
       - "providers must be a list"
@@ -189,7 +189,7 @@ def check_local_only(config: dict, output_dir: str) -> list[str]:
                     f"provider[{index}] missing baseUrl and no local command"
                 )
 
-    if not isinstance(output_dir, str) or not os.path.isdir(output_dir):
+    if not isinstance(output_dir, str) or not output_dir:
         violations.append(f"output_dir is not a local directory: {output_dir}")
     elif not _output_dir_is_allowed(output_dir):
         violations.append(

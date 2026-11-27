@@ -1170,3 +1170,51 @@ def test_youtube_urls_still_accepted():
               "https://m.youtube.com/watch?v=x",
               "https://music.youtube.com/watch?v=x"):
         _require_allowed_url(u)   # 不抛错就是通过
+
+
+# ── fetch_video 的格式鏈要涵蓋 DASH 分流 ───────────────────────
+
+def test_fetch_video_uses_bestvideo_not_best(monkeypatch, tmp_path):
+    """抽幀只需要畫面。用 best 會找不到只提供 DASH 分流的影片。"""
+    import subprocess
+    from youtube_summary.fetch import fetch_video
+
+    captured = {}
+
+    def fake_run(args, **kw):
+        captured["args"] = args
+        target = tmp_path / "v.mp4"
+        target.write_bytes(b"x" * 100)
+        return subprocess.CompletedProcess(args, 0, stdout=str(target), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fetch_video("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
+
+    chain = captured["args"][captured["args"].index("-f") + 1]
+    assert "bestvideo" in chain
+    assert not chain.startswith("best[") and "best[" not in chain, (
+        f"format chain 仍含 muxed-only 的 best[]: {chain}"
+    )
+
+
+def test_fetch_video_format_chain_has_fallbacks(monkeypatch, tmp_path):
+    """四段退路：480p mp4 → 480p 任意 → 任意 mp4 → 任意畫面。"""
+    import subprocess
+    from youtube_summary.fetch import fetch_video
+
+    captured = {}
+
+    def fake_run(args, **kw):
+        captured["args"] = args
+        target = tmp_path / "v.mp4"
+        target.write_bytes(b"x" * 100)
+        return subprocess.CompletedProcess(args, 0, stdout=str(target), stderr="")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    fetch_video("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
+
+    chain = captured["args"][captured["args"].index("-f") + 1]
+    parts = chain.split("/")
+    assert len(parts) >= 3, f"退路太少：{parts}"
+    assert parts[0].startswith("bestvideo[height<="), parts[0]
+    assert parts[-1] == "bestvideo", parts[-1]

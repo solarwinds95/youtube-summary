@@ -344,10 +344,16 @@ def fetch_video(url: str, outdir: Path, max_height: int = 480) -> Path:
     outdir.mkdir(parents=True, exist_ok=True)
     before = set(outdir.iterdir())
     try:
-        # Low-res mp4 format chain
+        # Low-res format chain for frame extraction only. Needs video, not audio,
+        # so bestvideo rather than best: many videos expose only DASH-separated
+        # streams (video only / audio only), and bare "best" requires a muxed
+        # file that does not exist for them. Each fallback drops one constraint
+        # so an old 240p upload and a modern 4K upload both resolve.
         format_chain = [
-            f"best[height<={max_height}][ext=mp4]",
-            "best[ext=mp4]",
+            f"bestvideo[height<={max_height}][ext=mp4]",
+            f"bestvideo[height<={max_height}]",
+            "bestvideo[ext=mp4]",
+            "bestvideo",
         ]
         args = [
             "yt-dlp",

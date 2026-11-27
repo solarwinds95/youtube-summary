@@ -379,3 +379,41 @@ def test_desktop_two_column_order(tmp_path):
     assert ("order" in css or "flex-direction" in desktop_block), (
         f"兩欄順序沒有明確控制：{desktop_block!r}"
     )
+
+
+# ── frames 必須真的進 HTML ──────────────────────────────
+
+def test_html_includes_frame_images(tmp_path):
+    """有 frames 時，每章要有一張 <img>。"""
+    from youtube_summary.render_html import render_html
+
+    meta = {"id": "abc12345678", "title": "T", "duration": 60, "channel": "c"}
+    summary = {
+        "overall": "總結",
+        "chapters": [
+            {"title": "A", "start": 0, "end": 30, "zh": "甲", "en": None, "lang": "zh-TW"},
+        ],
+    }
+    frames = [tmp_path / "frame_1.0.jpg"]
+    out = render_html(summary, meta, frames=frames, outdir=tmp_path)
+
+    html = out.read_text(encoding="utf-8")
+    assert "<img" in html, "HTML 沒有圖片"
+    assert "frame_1.0.jpg" in html, "圖片檔名沒有出現在 HTML"
+    assert "frames/frame_1.0.jpg" in html, "圖片路徑應相對於 HTML"
+
+
+def test_html_without_frames_has_no_images(tmp_path):
+    """frames=None 時不該有 <img>（不能憑空造圖片）。"""
+    from youtube_summary.render_html import render_html
+
+    meta = {"id": "abc12345678", "title": "T", "duration": 60, "channel": "c"}
+    summary = {
+        "overall": "總結",
+        "chapters": [
+            {"title": "A", "start": 0, "end": 30, "zh": "甲", "en": None, "lang": "zh-TW"},
+        ],
+    }
+    out = render_html(summary, meta, frames=None, outdir=tmp_path)
+
+    assert "<img" not in out.read_text(encoding="utf-8")

@@ -225,7 +225,7 @@ def test_output_dir_that_is_not_a_local_directory_is_a_violation(
 ) -> None:
     config = _config([])
     assert check_local_only(config, "/tmp/x") == [
-        "output_dir is not a local directory: /tmp/x"
+        "output_dir is not in allowed output dirs: /tmp/x"
     ]
 
 
@@ -384,7 +384,7 @@ def test_enforce_includes_output_dir_violation(
     with pytest.raises(SystemExit) as exc:
         enforce_local_only(config, bad_dir)
     message = str(exc.value)
-    assert "output_dir is not a local directory" in message
+    assert "output_dir is not in allowed output dirs" in message
 
 
 def test_enforce_compliant_does_not_raise(
@@ -412,17 +412,15 @@ def test_empty_providers_in_enforce_compliant(
     enforce_local_only(config, out_dir)  # must not raise
 
 
-def test_nonexistent_dir_in_whitelist_is_violation(
+def test_nonexistent_dir_in_whitelist_is_not_a_violation(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """白名單內但不存在的目錄 → 違規（因為 isdir 會擋）"""
+    """白名單內但不存在的目錄 → 不違規（呼叫端負責 mkdir）"""
     missing = tmp_path / "does_not_exist"
     monkeypatch.setattr(
         "youtube_summary.local_guard.ALLOWED_OUTPUT_DIRS", (str(missing),)
     )
-    # Note: isdir will return False for non-existent dir, so check_local_only
-    # should detect it's not a real directory
-    assert check_local_only(_config([]), str(missing)) != []
+    assert check_local_only(_config([]), str(missing)) == []
 
 
 def test_non_http_scheme_is_a_violation_even_on_whitelisted_host(
@@ -485,7 +483,7 @@ def test_enforce_lists_all_violations_for_three_or_more() -> None:
     assert "api.openai.com" in message
     assert "192.168.1.99" in message
     assert "missing baseUrl and no local command" in message
-    assert "output_dir is not a local directory" in message
+    assert "output_dir is not in allowed output dirs" in message
     # 至少 4 條違規都要列出
     assert message.count("  - ") >= 4, f"只列了 {message.count('  - ')} 條"
 
@@ -688,3 +686,34 @@ def test_unresolved_model_id_in_fallbacks_is_violation(tmp_path, monkeypatch):
     violations = check_local_only(cfg, out_dir)
     assert len(violations) > 0, \
         "未解析的模型 ID 被默默丟掉了，這是資料外送漏洞"
+
+
+def test_missing_output_dir_is_not_a_guard_violation(tmp_path):
+    """目錄不存在不該被誤報成「不是本地目錄」——呼叫端自己 mkdir。"""
+    import youtube_summary.local_guard as lg
+
+    target = Path(tmp_path) / "not_yet_created"
+    assert not target.exists()
+
+    original = lg.ALLOWED_OUTPUT_DIRS
+    lg.ALLOWED_OUTPUT_DIRS = (str(tmp_path),)
+    try:
+        violations = lg.check_local_only({"providers": []}, str(target))
+    finally:
+        lg.ALLOWED_OUTPUT_DIRS = original
+
+    assert violations == [], f"白名單內但不存在的目錄不該違規：{violations}"
+
+
+def test_output_dir_outside_whitelist_still_rejected(tmp_path):
+    """白名單外的路徑（不管存不存在）仍要拒絕。"""
+    import youtube_summary.local_guard as lg
+
+    original = lg.ALLOWED_OUTPUT_DIRS
+    lg.ALLOWED_OUTPUT_DIRS = (str(tmp_path / "allowed"),)
+    try:
+        violations = lg.check_local_only({"providers": []}, "/etc/passwd")
+    finally:
+        lg.ALLOWED_OUTPUT_DIRS = original
+
+    assert any("not in allowed output dirs" in v for v in violations)

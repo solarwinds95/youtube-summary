@@ -77,7 +77,8 @@ def _build_head(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _build_chapter_section(chapter: dict, idx: int) -> str:
+def _build_chapter_section(chapter: dict, idx: int,
+                           frame: Path | str | None = None) -> str:
     """單章的 <section> 區塊。"""
     title = _escape_html(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
@@ -89,6 +90,12 @@ def _build_chapter_section(chapter: dict, idx: int) -> str:
         f'<time datetime="{_fmt_iso_duration(start)}">{_fmt_time(start)}</time>',
         f"<p>{zh}</p>",
     ]
+    if frame is not None:
+        src = f"frames/{Path(frame).name}"
+        parts.append(
+            f'<figure class="chapter-frame">'
+            f'<img src="{src}" alt="章節畫面"></figure>'
+        )
     text = str(chapter.get("text", "") or "")
     if text:
         parts.append(f"<p>{_escape_html(text)}</p>")
@@ -151,6 +158,9 @@ a:hover { text-decoration: underline; }
 nav ul { list-style: none; padding: 0; margin: 1rem 0; }
 nav li { margin: 0.5rem 0; font-size: 1rem; }
 
+.chapter-frame { margin: 1rem 0; }
+.chapter-frame img { max-width: 100%; height: auto; border-radius: 6px; }
+
 /* 深色模式 */
 @media (prefers-color-scheme: dark) {
     body { background: #1a1a1a; color: #eee; }
@@ -200,7 +210,10 @@ def render_html(summary: dict, meta: dict,
     html_parts.append(toc)
     html_parts.append("<article>")
     for i, chapter in enumerate(chapters, 1):
-        html_parts.append(_build_chapter_section(dict(chapter), i))
+        frame = None
+        if frames and i <= len(frames):
+            frame = frames[i - 1]
+        html_parts.append(_build_chapter_section(dict(chapter), i, frame=frame))
     html_parts.append("</article>")
     html_parts.append("</body>")
     html_parts.append("</html>")
