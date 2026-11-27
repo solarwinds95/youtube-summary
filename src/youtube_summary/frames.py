@@ -64,30 +64,79 @@ def _cue_timestamps(chapter: dict, transcript: list[dict]) -> list[float]:
     return sorted(ts)[:3]
 
 
-def frame_budget(duration_sec: float, max_frames: int = 100) -> int:
-    """依影片長度決定總抽幀預算。
+MIN_FRAME_GAP = 5.0
+MAX_FRAMES = 100
 
-    短影片密度高（每一兩秒就有畫面），長影片稀疏但總數更多。
-    固定「每章 N 張」在 60 分鐘的影片上只能拿到 12 張，覆蓋不足；
-    反之在 20 秒的短片上也浪費。
+
+def frame_budget(duration_sec: float, n_chapters: int = 1, max_frames: int = MAX_FRAMES) -> int:
+    """How many frames the whole video gets.
+
+    One frame per MIN_FRAME_GAP seconds, but never fewer than one per chapter
+    and never more than max_frames. The previous step function gave a 30 s
+    clip 30 frames (one per second, near-identical images that carry no extra
+    information) and jumped from 80 to 100 as the duration crossed 600 s.
     """
     if duration_sec <= 0:
         return 1
-    if duration_sec <= 30:
-        return min(max_frames, max(12, int(round(duration_sec))))
-    if duration_sec <= 60:
-        return min(max_frames, 40)
-    if duration_sec <= 180:
-        return min(max_frames, 60)
-    if duration_sec <= 600:
-        return min(max_frames, 80)
-    return max_frames
+    by_density = int(duration_sec // MIN_FRAME_GAP) + 1
+    return max(1, min(max_frames, max(int(n_chapters), by_density)))
 
 
-def pick_timestamps(chapter: dict, chapter_text: str) -> list[float]:
-    """決定該章要抽哪些時間點。回傳清單內所有值皆在 [start, end] 內，且不等於 start。"""
+def allocate_frames(chapters: list[dict], duration_sec: float, max_frames: int = MAX_FRAMES) -> list[int]:
+    """Split the budget across chapters by duration, largest remainder first.
+
+    Returns one count per chapter, in order. Every chapter gets at least one
+    frame unless there are more chapters than the budget allows -- in that
+    case the longest chapters get the frames and the rest get none, because
+    exceeding max_frames is worse than an unillustrated short chapter.
+    """
+    n = len(chapters)
+    if n == 0:
+        return []
+    budget = frame_budget(duration_sec, n, max_frames)
+    lengths = [max(0.0, float(c["end"]) - float(c["start"])) for c in chapters]
+    total = sum(lengths) or 1.0
+
+    if n > budget:
+        counts = [0] * n
+        for i in sorted(range(n), key=lambda i: -lengths[i])[:budget]:
+            counts[i] = 1
+        return counts
+
+    raw = [budget * L / total for L in lengths]
+    counts = [max(1, int(r)) for r in raw]
+    while sum(counts) > budget:
+        biggest = counts.index(max(counts))
+        if counts[biggest] <= 1:
+            break
+        counts[biggest] -= 1
+
+    leftover = budget - sum(counts)
+    if leftover > 0:
+        order = sorted(range(n), key=lambda i: (-(raw[i] - int(raw[i])), -lengths[i]))
+        for i in order:
+            if leftover <= 0:
+                break
+            counts[i] += 1
+            leftover -= 1
+    return counts
+
+
+def pick_timestamps(chapter: dict, chapter_text: str, count: int = 0) -> list[float]:
+    """決定該章要抽哪些時間點。回傳清單內所有值皆在 [start, end] 內，且不等於 start。
+
+    count > 0 時均勻取 count 個點（不超過可用寬度）；count <= 0 則沿用舊的
+    三段式判斷（視覺線索 / 短文 / 預設中點）。
+    """
     start = float(chapter["start"])
     end = float(chapter["end"])
+
+    if count > 0:
+        span = end - start
+        if span <= 0:
+            return []
+        # 均勻分佈：把章節切成 count+1 等份，取每一份的中點，避免貼邊
+        return [round(start + span * (i + 1) / (count + 1), 6) for i in range(count)]
 
     # 文字指涉畫面：±3 秒加密取樣，最多 3 幀/章
     if _has_visual_cue(chapter_text):
