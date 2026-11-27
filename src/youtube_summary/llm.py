@@ -14,7 +14,9 @@ DEFAULT_BASE_URL = "http://192.168.88.3:1234"
 DEFAULT_MODEL = "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx"
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
-DEFAULT_TIMEOUT = 60
+# 120s：實測單次摘要呼叫 8-11s，但長逐字稿（大章節、大量 token）會明顯更久。
+# 原本 60s 在大章節上不夠，曾造成整個 pipeline 失敗。
+DEFAULT_TIMEOUT = 120
 
 # Nemotron is a reasoning model: it emits a reasoning_content stream before
 # the visible answer, and those tokens count against max_tokens. At the

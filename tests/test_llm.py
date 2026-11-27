@@ -160,3 +160,10 @@ def test_chat_rejects_non_local_url(monkeypatch):
     monkeypatch.setenv("YT_LLM_BASE_URL", "http://8.8.8.8:1234")
     with pytest.raises(LLMError, match="不合規"):
         chat("prompt")
+
+
+def test_default_timeout_is_120_seconds():
+    """本地大模型單次呼叫可能超過 60s，預設值必須留裕度。"""
+    from youtube_summary.llm import DEFAULT_TIMEOUT
+
+    assert DEFAULT_TIMEOUT >= 120

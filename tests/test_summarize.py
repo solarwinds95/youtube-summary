@@ -190,3 +190,319 @@ def test_description_provenance_warns():
 
 def test_unknown_provenance_is_none():
     assert _provenance_warning("unknown") is None
+
+
+# ── zh 污染修復（zh field pollution fix）─────────────────────────
+
+def test_zh_contains_only_chinese_not_english():
+    """英文片的 zh 字段只能是中文，不能混入英文。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    calls = []
+    def fake_llm(prompt):
+        calls.append(prompt)
+        if len(calls) == 1:
+            return "這是一段中文摘要。"
+        return "This is an English summary."
+
+    chapter = {"title": "T", "text": "hello", "start": 0, "end": 1}
+    out = summarize_chapter(chapter, "en", fake_llm)
+
+    assert out["zh"] == "這是一段中文摘要。"
+    assert "This is" not in out["zh"]
+    assert out["zh"].isascii() is False  # 有中文字元
+    assert out["en"] == "This is an English summary."
+
+
+def test_chapter_prompt_does_not_ask_for_english():
+    """摘要 prompt 不能再要求模型同時產出英文。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    captured = []
+    def fake_llm(prompt):
+        captured.append(prompt)
+        return "中文摘要" if len(captured) == 1 else "English"
+
+    chapter = {"title": "T", "text": "hi", "start": 0, "end": 1}
+    summarize_chapter(chapter, "en", fake_llm)
+
+    first_prompt = captured[0]
+    assert "英文摘要" not in first_prompt
+    assert "English" not in first_prompt
+
+
+def test_translation_prompt_contains_only_zh_summary():
+    """第二輪 prompt 只能是「中文摘要 + 翻譯指令」，不能帶原文逐字稿。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    captured = []
+    def fake_llm(prompt):
+        captured.append(prompt)
+        return "中文摘要內容" if len(captured) == 1 else "English translation"
+
+    chapter = {"title": "UniqueTitle", "text": "UniqueTranscriptText", "start": 0, "end": 1}
+    summarize_chapter(chapter, "en", fake_llm)
+
+    second_prompt = captured[1]
+    assert "中文摘要內容" in second_prompt
+    assert "UniqueTranscriptText" not in second_prompt
+    assert "UniqueTitle" not in second_prompt
+
+
+def test_chinese_video_skips_translation_call():
+    """中文片只呼叫一次 LLM，en 為 None。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    calls = []
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return "中文摘要"
+
+    chapter = {"title": "T", "text": "中文", "start": 0, "end": 1}
+    out = summarize_chapter(chapter, "zh-TW", fake_llm)
+
+    assert len(calls) == 1
+    assert out["en"] is None
+    assert out["zh"] == "中文摘要"
+
+
+# ── prompt 品質（防申報與防幻覺）──────────────────────────
+
+def test_chapter_prompt_does_not_invite_absence_reporting():
+    """prompt 不能讓模型開始申報「沒有數字、沒有專有名詞」。"""
+    from youtube_summary.summarize import _build_chapter_prompt
+
+    p = _build_chapter_prompt({"title": "T", "text": "hello"}, "en")
+    assert "務必保留" not in p
+    assert "不要列出「沒有什麼」" in p
+
+
+def test_chapter_prompt_mentions_numbers_conditionally():
+    """數字要求必須是條件句（若有就寫），不是命令句。"""
+    from youtube_summary.summarize import _build_chapter_prompt
+
+    p = _build_chapter_prompt({"title": "T", "text": "x"}, "en")
+    assert "若有就照原樣寫進摘要" in p
+    assert "2020 年" not in p, "範例讓模型把它當檢查項目，應該移除"
+
+
+def test_translation_prompt_forbids_embellishment():
+    """翻譯 prompt 必須明禁添加原文沒有的內容。"""
+    from youtube_summary.summarize import _build_translation_prompt
+
+    p = _build_translation_prompt("這段講大象。")
+    assert "不得添加原文沒有的內容" in p
+    assert "若原文只有一句，譯文也只有一句" in p
+
+
+def test_translation_prompt_preserves_short_input():
+    """短摘要在 prompt 裡原樣傳入（不被稀釋）。"""
+    from youtube_summary.summarize import _build_translation_prompt
+
+    zh = "這是一句短摘要。"
+    p = _build_translation_prompt(zh)
+    assert p.rstrip().endswith(zh)
+
+
+# ── 輸出衛生：缺席申報與譯註檢測 ───────────────────────────
+
+def test_violates_zh_detects_absence_reporting():
+    from youtube_summary.summarize import _violates_zh
+
+    assert _violates_zh("這段講大象，未提及具體年份。")
+    assert _violates_zh("內容簡短，沒有提到人名。")
+    assert _violates_zh("逐字稿未出現金額。")
+
+
+def test_violates_zh_allows_normal_summary():
+    from youtube_summary.summarize import _violates_zh
+
+    assert not _violates_zh("這支影片在大象展區介紹牠的長鼻子，長度約 19 秒。")
+    assert not _violates_zh("講者提到 2020 年有 16000 名員工。")
+
+
+def test_clean_en_removes_note_block():
+    from youtube_summary.summarize import _clean_en
+
+    raw = 'Some animals have long noses.\n\nNote: I translated this carefully.'
+    assert _clean_en(raw) == 'Some animals have long noses.'
+
+    raw2 = 'Some animals have long noses.\n\n(Note: kept structure.)'
+    assert _clean_en(raw2) == 'Some animals have long noses.'
+
+
+def test_clean_en_preserves_normal_parentheses():
+    from youtube_summary.summarize import _clean_en
+
+    raw = 'The elephant has a long trunk (about 2 meters).'
+    assert _clean_en(raw) == raw
+
+
+def test_violates_en_detects_chinese_text():
+    from youtube_summary.summarize import _violates_en
+
+    assert _violates_en("This is 這段混入中文的譯文 in the middle of a sentence, which is wrong.")
+    assert not _violates_en("This is a clean English translation of the summary.")
+
+
+def test_summarize_chapter_retries_on_absence_reporting():
+    """第一次回傳申報，重試後給乾淨摘要 —— 應該採用第二次。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    responses = [
+        "這段講大象，未提及具體年份。",
+        "這段講大象在展區前，長度很短。",
+    ]
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return responses[len(calls) - 1]
+
+    out = summarize_chapter({"title": "T", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
+    assert out["zh"] == "這段講大象在展區前，長度很短。"
+    assert len(calls) == 2
+
+
+def test_summarize_chapter_raises_when_retry_also_violates():
+    from youtube_summary.summarize import summarize_chapter
+    from youtube_summary.errors import SummaryError
+
+    def fake_llm(prompt):
+        return "未提及年份，未出現金額。"
+
+    try:
+        summarize_chapter({"title": "T", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
+    except SummaryError as e:
+        assert "缺席申報" in str(e)
+    else:
+        raise AssertionError("expected SummaryError")
+
+
+def test_summarize_chapter_strips_en_note():
+    """英文譯文尾巴的模型自我說明要清掉。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    responses = [
+        "這段講長鼻子，很酷。",
+        'Animals have long noses.\n\nNote: I kept it short.',
+    ]
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return responses[min(len(calls), 2) - 1]
+
+    out = summarize_chapter({"title": "T", "text": "x", "start": 0, "end": 1}, "en", fake_llm)
+    assert out["zh"] == "這段講長鼻子，很酷。"
+    assert out["en"] == "Animals have long noses."
+    assert "Note" not in out["en"]
+
+
+# ── 並行度：本地模型不是真並行，預設必須是 1 ──
+
+
+def test_summarize_all_defaults_to_serial():
+    """max_workers 預設必須是 1。本地模型並行只會變慢。"""
+    import inspect
+    from youtube_summary.summarize import summarize_all
+
+    sig = inspect.signature(summarize_all)
+    assert sig.parameters["max_workers"].default == 1
+
+
+def test_summarize_all_serial_makes_one_call_at_a_time():
+    """序列執行時，不會有兩次 LLM 呼叫同時進行。"""
+    import threading
+    from youtube_summary.summarize import summarize_all
+
+    active = []
+    max_concurrent = []
+    lock = threading.Lock()
+
+    def fake_llm(prompt):
+        with lock:
+            active.append(1)
+            max_concurrent.append(len(active))
+        import time
+        time.sleep(0.01)
+        with lock:
+            active.pop()
+        return "中文摘要內容。"
+
+    chapters = [
+        {"title": "A", "text": "a", "start": 0, "end": 1},
+        {"title": "B", "text": "b", "start": 1, "end": 2},
+        {"title": "C", "text": "c", "start": 2, "end": 3},
+    ]
+    summarize_all(chapters, {"title": "T"}, "zh-TW", fake_llm)
+
+    assert max(max_concurrent) == 1, f"偵測到並行：{max_concurrent}"
+
+
+# ── prompt 標點必須全形 ─────────────────────────────
+
+def test_translation_prompt_uses_fullwidth_periods():
+    """翻譯 prompt 的指令句必須用全形句號，半形會被模型誤讀。"""
+    from youtube_summary.summarize import _build_translation_prompt
+
+    p = _build_translation_prompt("測試摘要內容")
+    assert "背景知識。" in p
+    assert "譯文也只有一句。" in p
+    assert "不要說明。" in p
+
+
+def test_translation_prompt_ends_with_zh_summary():
+    from youtube_summary.summarize import _build_translation_prompt
+
+    zh = "這是一句摘要。"
+    assert _build_translation_prompt(zh).rstrip().endswith(zh)
+
+
+# ── 譯文是錯誤訊息要攔下來 ─────────────────────────
+
+def test_is_error_like_detects_no_source_text():
+    from youtube_summary.summarize import _is_error_like
+
+    assert _is_error_like("No Chinese source text was provided to translate.")
+    assert _is_error_like("No Chinese abstract was provided for translation.")
+    assert _is_error_like("No source text provided for translation.")
+    assert _is_error_like("Nothing to translate here.")
+    assert _is_error_like("無法翻譯此內容")
+
+
+def test_is_error_like_allows_real_translation():
+    from youtube_summary.summarize import _is_error_like
+
+    assert not _is_error_like("The speaker is standing in front of an elephant.")
+    assert not _is_error_like("This video shows long noses and is quite cool.")
+
+
+def test_translate_en_retries_on_error_like():
+    """第一次回錯誤訊息，第二次回真譯文 —— 要採用第二次。"""
+    from youtube_summary.summarize import _translate_en
+
+    responses = [
+        "No Chinese source text was provided to translate.",
+        "The speaker is standing in front of an elephant.",
+    ]
+    calls = []
+
+    def fake_llm(prompt):
+        calls.append(prompt)
+        return responses[len(calls) - 1]
+
+    assert _translate_en("中文摘要", fake_llm) == "The speaker is standing in front of an elephant."
+    assert len(calls) == 2
+
+
+def test_translate_en_raises_when_error_persists():
+    import pytest
+    from youtube_summary.summarize import _translate_en
+    from youtube_summary.errors import SummaryError
+
+    def fake_llm(prompt):
+        return "No Chinese source text was provided to translate."
+
+    with pytest.raises(SummaryError, match="錯誤訊息"):
+        _translate_en("中文摘要", fake_llm)
