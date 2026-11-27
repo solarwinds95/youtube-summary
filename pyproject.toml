@@ -27,3 +27,9 @@ markers = [
     "integration: needs network access (set YT_INTEGRATION=1)",
 ]
 addopts = "--disable-socket --allow-hosts=127.0.0.1,localhost,::1,192.168.88.3"
+
+[tool.mutmut]
+paths_to_mutate = ["src/youtube_summary/"]
+tests_dir = ["tests/"]
+# 只跑單元測試：整合測試要網路，突變掃描時不需要也跑不了。
+pytest_add_cli_args_test_selection = ["tests/", "-m", "not integration", "-q"]

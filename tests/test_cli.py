@@ -723,11 +723,11 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
         p.write_text("# ok", encoding="utf-8")
         return {"md": p, "pdf": None, "html": None}
 
-    cli.enforce_local_only = lambda c, o: None
-    cli.check_reuse = lambda o, v, f: None
-    cli._check_disk_space = lambda p, required_mb=0: None
-    cli._sweep_stale_tmp = lambda p, **k: 0
-    cli.run_pipeline = fake_pipeline
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_reuse", lambda o, v, force, **kw: None)
+    monkeypatch.setattr(cli, "_check_disk_space", lambda p, required_mb=0: None)
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda p, **k: 0)
+    monkeypatch.setattr(cli, "run_pipeline", fake_pipeline)
 
     code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
     assert code == 0
