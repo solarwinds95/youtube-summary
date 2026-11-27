@@ -506,3 +506,56 @@ def test_translate_en_raises_when_error_persists():
 
     with pytest.raises(SummaryError, match="錯誤訊息"):
         _translate_en("中文摘要", fake_llm)
+
+
+# ── 標題不進 prompt，評價句被清掉 ─────────────────
+
+def test_chapter_prompt_omits_title():
+    """章節標題不該進 prompt，模型會覆述它。"""
+    from youtube_summary.summarize import _build_chapter_prompt
+
+    p = _build_chapter_prompt({"title": "UNIQUE_TITLE_X", "text": "body"}, "en")
+    assert "UNIQUE_TITLE_X" not in p
+    assert "body" in p
+
+
+def test_chapter_prompt_says_dont_echo_title():
+    from youtube_summary.summarize import _build_chapter_prompt
+
+    p = _build_chapter_prompt({"title": "T", "text": "x"}, "en")
+    assert "不要覆述章節標題" in p
+
+
+def test_strip_meta_tail_removes_overall_tone_sentence():
+    from youtube_summary.summarize import _strip_meta_tail
+
+    text = "這段講長鼻子很酷。整體語氣輕鬆。"
+    assert _strip_meta_tail(text) == "這段講長鼻子很酷。"
+
+
+def test_strip_meta_tail_removes_main_intro_sentence():
+    from youtube_summary.summarize import _strip_meta_tail
+
+    text = "這段講大象。主要是在介紹長鼻子這個特徵。"
+    assert _strip_meta_tail(text) == "這段講大象。"
+
+
+def test_strip_meta_tail_preserves_lowercase_zhengti_inside_sentence():
+    """「整體」出現在句中就不該被刪。"""
+    from youtube_summary.summarize import _strip_meta_tail
+
+    text = "整篇文章的語氣先嚴肅後輕鬆。這段講了兩個重點。"
+    assert "整篇文章" in _strip_meta_tail(text)
+
+
+def test_summarize_chapter_omits_title_echo():
+    """實測模型行為：回傳含標題覆述與評價句的文字，應該被清掉。"""
+    from youtube_summary.summarize import summarize_chapter
+
+    def fake_llm(prompt):
+        return "這段話表示內容已結束。章節標題為「End」。整體語氣平靜。"
+
+    out = summarize_chapter({"title": "End", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
+    assert "章節標題為" not in out["zh"]
+    assert "整體語氣" not in out["zh"]
+

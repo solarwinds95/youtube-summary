@@ -71,6 +71,26 @@ def _violates_zh(text: str) -> bool:
     return any(p.search(text) for p in _ABSENCE_PATTERNS)
 
 
+# 模型會在摘要尾巴加一句對整段的評價或再總結（「整體語氣輕鬆」、
+# 「這主要介紹了…」）。那不是摘要，是模型對自己輸出的描述。
+_META_TAIL_PATTERNS = (
+    re.compile(r"[^。]*整體[^。]*。?\s*$"),
+    re.compile(r"[^。]*(?:主要(?:是)?在|主要在於)[^。]*。?\s*$"),
+    re.compile(r"[^。]*這是一段[^。]*的(?:內容|說明|描述)[^。]*。?\s*$"),
+    re.compile(r"[^。]*章節標題為[^。]*。?\s*$"),
+)
+
+
+def _strip_meta_tail(text: str) -> str:
+    """去掉模型在結尾加的評價句（「整體語氣輕鬆」那一類）。"""
+    out = text
+    for pat in _META_TAIL_PATTERNS:
+        out = pat.sub("", out)
+    # 清理殘留的空行與空白
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return "\n".join(lines).strip()
+
+
 def _clean_en(text: str) -> str:
     """移除譯文尾巴的模型自我說明。"""
     return _EN_NOTE_PATTERN.sub("", text).strip()
@@ -89,16 +109,16 @@ def _build_chapter_prompt(chapter: dict, lang: str) -> str:
     title = chapter.get("title", "")
     text = chapter.get("text", "")
     return "\n".join([
-        f"章節標題：{title}",
+        "以下是逐字稿，請只根據逐字稿內容寫摘要。",
         "",
-        "逐字稿內容：",
+        "逐字稿：",
         text,
         "",
         "請用 2–4 句中文摘要這段講了什麼，使用台灣用詞。",
         "逐字稿裡的年份、金額、人數、百分比、人名、機構名、產品名，"
         "若有就照原樣寫進摘要。",
-        "只寫摘要內容。不要說明你做了什麼，不要列出「沒有什麼」，"
-        "不要評價逐字稿的品質。",
+        "只寫摘要內容，直接開始寫。不要覆述章節標題，不要說明你做了什麼，"
+        "不要列出「沒有什麼」，不要評價逐字稿的品質。",
     ])
 
 
@@ -129,7 +149,10 @@ def _summarize_zh(prompt: str, llm_call: Callable[[str], str]) -> str:
     zh = zh.strip()
 
     if not _violates_zh(zh):
-        return zh
+        cleaned = _strip_meta_tail(zh)
+        if not cleaned:
+            raise SummaryError("摘要去掉評價句後為空")
+        return cleaned
 
     retry_prompt = (
         prompt
@@ -143,7 +166,10 @@ def _summarize_zh(prompt: str, llm_call: Callable[[str], str]) -> str:
 
     if _violates_zh(zh):
         raise SummaryError(f"摘要仍含缺席申報：{zh[:40]}")
-    return zh
+    cleaned = _strip_meta_tail(zh)
+    if not cleaned:
+        raise SummaryError("摘要去掉評價句後為空")
+    return cleaned
 
 
 def _translate_en(zh_summary: str, llm_call: Callable[[str], str]) -> str:
