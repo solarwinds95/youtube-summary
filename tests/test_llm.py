@@ -167,3 +167,62 @@ def test_default_timeout_is_120_seconds():
     from youtube_summary.llm import DEFAULT_TIMEOUT
 
     assert DEFAULT_TIMEOUT >= 120
+
+
+# ── 逾時重試 ────────────────────────────────────
+
+def test_default_timeout_is_at_least_180():
+    from youtube_summary.llm import DEFAULT_TIMEOUT
+
+    assert DEFAULT_TIMEOUT >= 180
+
+
+def test_chat_retries_once_on_timeout(monkeypatch):
+    """第一次逾時，第二次成功——應該採用第二次。"""
+    import json as _json
+    import urllib.request
+
+    from youtube_summary import llm
+
+    calls = []
+
+    class FakeResp:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def read(self):
+            return _json.dumps({
+                "choices": [{"message": {"content": "重試後的回答"}, "finish_reason": "stop"}]
+            }).encode()
+
+    def fake_urlopen(req, timeout=None):
+        calls.append(timeout)
+        if len(calls) == 1:
+            raise TimeoutError("timed out")
+        return FakeResp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    out = llm.chat("測試")
+    assert out == "重試後的回答"
+    assert len(calls) == 2, f"應該呼叫兩次，實際 {len(calls)}"
+
+
+def test_chat_raises_after_retries_exhausted(monkeypatch):
+    import urllib.request
+
+    import pytest
+
+    from youtube_summary import llm
+    from youtube_summary.errors import LLMError
+
+    def fake_urlopen(req, timeout=None):
+        raise TimeoutError("timed out")
+
+    monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
+
+    with pytest.raises(LLMError, match="逾時"):
+        llm.chat("測試")

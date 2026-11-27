@@ -16,7 +16,9 @@ DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
 # 120s：實測單次摘要呼叫 8-11s，但長逐字稿（大章節、大量 token）會明顯更久。
 # 原本 60s 在大章節上不夠，曾造成整個 pipeline 失敗。
-DEFAULT_TIMEOUT = 120
+# 180s：同一模型、相近 prompt 規模下，實測延遲在 10-119s 之間摆动。
+# 120s 太貼近延遲分布的尾部，執行中會直接失敗。
+DEFAULT_TIMEOUT = 180
 
 # Nemotron is a reasoning model: it emits a reasoning_content stream before
 # the visible answer, and those tokens count against max_tokens. At the
@@ -120,8 +122,21 @@ def chat(
 
     effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
 
-    with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    # 本地模型的延遲分布很寬（實測同一 prompt 從 10s 到 119s），單次逾時
+    # 不代表模型坏了，再試一次通常就快得多。其他錯誤不重試：連線被拒
+    # 或 JSON 壞掉重試一萬次也不會變。
+    data = None
+    for attempt in range(2):
+        try:
+            with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            break
+        except (TimeoutError, socket.timeout) as exc:
+            if attempt == 1:
+                raise LLMError(f"LLM 呼叫逾時（已重試 1 次）：{exc}") from exc
+
+    if data is None:
+        raise LLMError("LLM 呼叫未取得回應")
 
     choices = data.get("choices", [])
     if not choices:
