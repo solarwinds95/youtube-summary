@@ -183,8 +183,12 @@ def test_silence_ratio_pure_silence(tmp_path: Path) -> None:
     assert _silence_ratio(wav) >= 0.95
 
 
+@pytest.mark.local_env
 def test_silence_ratio_speech_is_low(tmp_path: Path) -> None:
-    """有語音 ratio 應 < 0.9"""
+    """有語音 ratio 應 < 0.9。
+
+    用 macOS 的 `say` 產生語音；ubuntu-latest 沒有這個指令。
+    """
     from youtube_summary.transcribe import _silence_ratio
 
     aiff = tmp_path / "s.aiff"
