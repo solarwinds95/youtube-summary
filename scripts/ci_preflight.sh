@@ -1,62 +1,101 @@
 #!/bin/sh
 # Catch "passes here, fails on the Linux runner" before pushing.
 #
-# Three consecutive CI runs failed on environment gaps that this script would
-# have named in one second:
-#   1. ffmpeg / yt-dlp missing        -> fixed by apt-get in the workflow
-#   2. pdftotext missing              -> fixed by poppler-utils
-#   3. `say` is macOS-only            -> tests must be marked local_env
+# Four consecutive CI runs failed on environment gaps this script exists to
+# name in one second:
+#   1. ffmpeg / yt-dlp missing       -> apt-get in the workflow
+#   2. pdftotext missing             -> poppler-utils
+#   3. `say` in a test function      -> local_env marker
+#   4. `say` inside a *helper* those tests call -> the first version of this
+#      script missed it, because it only looked at each test's own body.
 #
-# It does not run the suite. It answers one question: does any test shell out
-# to a program that will not exist on ubuntu-latest?
+# So: build the call graph. A test is unsafe if it reaches a macOS-only
+# program directly OR through any module-level helper it calls.
 set -e
 cd "$(git rev-parse --show-toplevel)"
-
-# Programs present on ubuntu-latest once the workflow's apt-get runs, or
-# pure-Python entry points installed by pip.
-LINUX_OK="ffmpeg ffprobe yt-dlp pdftotext python python3 git"
-# Programs that only exist on macOS.
-MACOS_ONLY="say open pbcopy pbpaste osascript mdfind"
-
 python3 - <<'PY'
-import re, pathlib, sys
+import ast, pathlib, sys
 
-pats = [
-    re.compile(r'subprocess\.run\(\s*\[\s*"([a-zA-Z0-9_.-]+)"'),
-    re.compile(r'subprocess\.run\(\s*"([a-zA-Z0-9_.-]+)'),
-    re.compile(r'subprocess\.(?:check_call|call|check_output)\(\s*\[\s*"([a-zA-Z0-9_.-]+)"'),
-]
-LINUX_OK = set("ffmpeg ffprobe yt-dlp pdftotext python python3 git".split())
-MACOS_ONLY = set("say open pbcopy pbpaste osascript mdfind".split())
+MACOS_ONLY = {"say", "open", "pbcopy", "pbpaste", "osascript", "mdfind"}
+SKIP_MARKS = {"local_env", "integration"}
 
-SKIP_MARK = re.compile(r"pytest\.mark\.(local_env|integration)")
 
-bad = []
-for f in sorted(pathlib.Path("tests").glob("*.py")):
-    text = f.read_text()
-    if f.name == "hostile_check.py":
+def commands_run(node):
+    """String literals that look like the first element of a subprocess argv."""
+    out = set()
+    for sub in ast.walk(node):
+        if not isinstance(sub, ast.Call):
+            continue
+        for a in sub.args:
+            if isinstance(a, ast.List) and a.elts:
+                e = a.elts[0]
+                if isinstance(e, ast.Constant) and isinstance(e.value, str):
+                    out.add(e.value)
+            elif isinstance(a, ast.Constant) and isinstance(a.value, str):
+                first = a.value.split()
+                if first:
+                    out.add(first[0])
+    return out
+
+
+def called_names(node):
+    return {c.func.id for c in ast.walk(node)
+            if isinstance(c, ast.Call) and isinstance(c.func, ast.Name)}
+
+
+def marks_of(node):
+    out = set()
+    for d in node.decorator_list:
+        if isinstance(d, ast.Attribute) and d.attr in SKIP_MARKS:
+            out.add(d.attr)
+    return out
+
+
+problems = []
+for path in sorted(pathlib.Path("tests").glob("*.py")):
+    if path.name == "hostile_check.py":
         continue
-    for p in pats:
-        for m in p.finditer(text):
-            cmd = m.group(1)
-            if cmd in LINUX_OK:
-                continue
-            if cmd not in MACOS_ONLY:
-                continue
-            # Is every use inside a local_env-marked test? Cheap check: does
-            # the file mark anything at all, and is cmd used in it.
-            if SKIP_MARK.search(text):
-                continue
-            line = text[:m.start()].count("\n") + 1
-            bad.append(f"  {f}:{line}  uses '{cmd}' with no local_env/integration marker")
+    try:
+        tree = ast.parse(path.read_text())
+    except SyntaxError:
+        continue
 
-if bad:
+    funcs = {n.name: n for n in ast.walk(tree)
+             if isinstance(n, ast.FunctionDef)}
+
+    def reaches_macos(name, seen=None):
+        """Does this function run a macOS-only program, directly or via calls?"""
+        seen = seen or set()
+        if name in seen or name not in funcs:
+            return set()
+        seen.add(name)
+        node = funcs[name]
+        direct = commands_run(node) & MACOS_ONLY
+        indirect = set()
+        for callee in called_names(node):
+            indirect |= reaches_macos(callee, seen)
+        return direct | indirect
+
+    for name, node in funcs.items():
+        if not name.startswith("test_"):
+            continue
+        hit = reaches_macos(name)
+        if not hit:
+            continue
+        if marks_of(node):
+            continue          # deliberately skipped in CI
+        problems.append(
+            f"  {path.name}:{node.lineno}  {name} reaches {sorted(hit)} "
+            f"(directly or through a helper) with no local_env marker"
+        )
+
+if problems:
     print("CI WILL FAIL on these (programs absent from ubuntu-latest):")
-    print("\n".join(bad))
+    print("\n".join(problems))
     print("")
-    print("Either mark those tests @pytest.mark.local_env (or integration), or install")
-    print("program in .github/workflows/ci.yml.")
+    print("Mark those tests @pytest.mark.local_env, or install the program")
+    print("in .github/workflows/ci.yml.")
     sys.exit(1)
 
-print("preflight: no macOS-only command used by an unmarked test")
+print("preflight: every test reaching a macOS-only program is marked")
 PY

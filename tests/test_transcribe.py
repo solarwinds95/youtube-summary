@@ -100,6 +100,7 @@ def _make_loop_wav(path: Path, source_wav: Path, total_seconds: int) -> None:
     )
 
 
+@pytest.mark.local_env
 def test_short_audio_not_split(tmp_path: Path, monkeypatch) -> None:
     """短音檔（<= segment_sec）不可呼叫 _split（避免多餘 ffmpeg 分段）。"""
     import youtube_summary.transcribe as mod
@@ -283,6 +284,7 @@ def test_is_silent_true_for_pure_silence(tmp_path: Path) -> None:
     assert _is_silent(wav) is True
 
 
+@pytest.mark.local_env
 def test_is_silent_false_for_speech(tmp_path: Path) -> None:
     """真語音不能被判為靜音（與純靜音測試成對）。"""
     from youtube_summary.transcribe import _is_silent
