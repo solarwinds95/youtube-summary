@@ -290,8 +290,13 @@ def test_multiple_violations_are_all_reported(
 
 # New tests from ticket 01 - Blocking issues
 
+@pytest.mark.local_env
 def test_real_default_whitelist_path_is_compliant() -> None:
-    """预设白名单下的真实路径应该是合规。"""
+    """预设白名单下的真实路径应该是合规。
+
+    只在本機有效：ALLOWED_OUTPUT_DIRS 寫的是這台機器的 /Volumes 路徑，
+    CI runner 上不存在。CI 用 local_env marker 跳過。
+    """
     import youtube_summary.local_guard as lg
     # Use the already-existing default whitelist path, do NOT create new dirs
     real = "/Volumes/Mini_4TB/ai_workspace"
@@ -423,10 +428,15 @@ def test_nonexistent_dir_in_whitelist_is_not_a_violation(
     assert check_local_only(_config([]), str(missing)) == []
 
 
+@pytest.mark.local_env
 def test_non_http_scheme_is_a_violation_even_on_whitelisted_host(
     tmp_path: Path, monkeypatch
 ) -> None:
-    """ftp:// 或 file:// 即使 host 在白名單內也必須拒絕。"""
+    """ftp:// 或 file:// 即使 host 在白名單內也必須拒絕。
+
+    只在本機有效：需要 /Volumes/Mini_4TB/ai_workspace 存在。
+    CI 用 local_env marker 跳過。
+    """
     import youtube_summary.local_guard as lg
     # Save original ALLOWED_OUTPUT_DIRS to restore after test
     original_dirs = lg.ALLOWED_OUTPUT_DIRS
@@ -450,8 +460,13 @@ def test_non_http_scheme_is_a_violation_even_on_whitelisted_host(
         lg.ALLOWED_OUTPUT_DIRS = original_dirs
 
 
+@pytest.mark.local_env
 def test_default_whitelist_is_not_empty() -> None:
-    """預設白名單必须非空，否则工具允许任何輸出目錄。"""
+    """預設白名單必须非空，否则工具允许任何輸出目錄。
+
+    只在本機有效：斷言的是這台機器的預設路徑字面值。
+    CI 用 local_env marker 跳過。
+    """
     # 讀取模組級預設值（在 monkeypatch 效應範圍之外）
     # 用 importlib 重新載入以取得乾淨狀態
     import importlib

@@ -38,6 +38,7 @@ testpaths = ["tests"]
 # default so the normal run stays offline under --disable-socket.
 markers = [
     "integration: needs network access (set YT_INTEGRATION=1)",
+    "local_env: asserts against this machine's real paths or tools; CI skips it",
 ]
 addopts = "--disable-socket --allow-hosts=127.0.0.1,localhost,::1,192.168.88.3"
 

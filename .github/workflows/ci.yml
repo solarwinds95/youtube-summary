@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ffmpeg \
+            ffmpeg poppler-utils fontconfig \
             libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
             fonts-noto-cjk
           # yt-dlp is a Python program; install it as a tool, not a dependency.
@@ -56,10 +56,15 @@ jobs:
       - name: Typecheck (mypy)
         run: mypy src
 
-      # Tests run offline by design: addopts carries --disable-socket, and
-      # anything needing the network is marked `integration` and skipped.
+      # Two exclusions, both deliberate:
+      #   integration -- needs network; addopts already disables sockets
+      #   local_env   -- asserts against this machine's real paths. The
+      #                  whitelist in local_guard.py names
+      #                  /Volumes/Mini_4TB/ai_workspace, which exists on the
+      #                  developer machine and cannot exist on a runner.
+      #                  Those three tests stay meaningful locally.
       - name: Test
-        run: pytest -q
+        run: pytest -q -m "not local_env"
 
       # Prove the package actually assembles. A module can import in the test
       # environment and still fail to build if packaging metadata is wrong.
