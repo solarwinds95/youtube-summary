@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import base64
 import json
 import subprocess
@@ -66,6 +68,9 @@ def _cue_timestamps(chapter: dict, transcript: list[dict]) -> list[float]:
 
 MIN_FRAME_GAP = 5.0
 MAX_FRAMES = 100
+# A chapter that points at the screen is worth more frames than a passage of
+# pure narration of the same length.
+CUE_WEIGHT = 2.0
 
 
 def frame_budget(duration_sec: float, n_chapters: int = 1, max_frames: int = MAX_FRAMES) -> int:
@@ -78,33 +83,61 @@ def frame_budget(duration_sec: float, n_chapters: int = 1, max_frames: int = MAX
     """
     if duration_sec <= 0:
         return 1
-    by_density = int(duration_sec // MIN_FRAME_GAP) + 1
+    by_density = max(1, math.ceil(duration_sec / MIN_FRAME_GAP))
     return max(1, min(max_frames, max(int(n_chapters), by_density)))
 
 
-def allocate_frames(chapters: list[dict], duration_sec: float, max_frames: int = MAX_FRAMES) -> list[int]:
-    """Split the budget across chapters by duration, largest remainder first.
+def allocate_frames(
+    chapters: list[dict],
+    duration_sec: float,
+    max_frames: int = MAX_FRAMES,
+    cue_flags: list[bool] | None = None,
+) -> list[int]:
+    """Split the budget across chapters, largest remainder first.
 
-    Returns one count per chapter, in order. Every chapter gets at least one
-    frame unless there are more chapters than the budget allows -- in that
-    case the longest chapters get the frames and the rest get none, because
-    exceeding max_frames is worse than an unillustrated short chapter.
+    A chapter's share is proportional to its duration, doubled when the text
+    points at something on screen (CUE_WEIGHT). The total never exceeds the
+    budget.
+
+    A zero-length chapter gets nothing. There is no span to sample from, and
+    giving it the one-per-chapter floor takes a frame away from a chapter
+    that has content: five empty spans beside one 45 s chapter used to leave
+    the real chapter with 5 frames out of 10.
+
+    A live chapter always gets at least one frame, so when the budget cannot
+    cover them all the longest ones win and the rest get none -- overrunning
+    max_frames is worse than an unillustrated short chapter.
+
+    The while loop is not dead code. max(1, ...) lifts every chapter whose
+    exact share is below one, and those lifts can push the total past the
+    budget: two half-second chapters beside one of 44 s ask for 10 frames but
+    the floor makes 11, and the loop takes the extra back from the largest
+    allocation.
     """
     n = len(chapters)
     if n == 0:
         return []
-    budget = frame_budget(duration_sec, n, max_frames)
+    if cue_flags is None:
+        cue_flags = [False] * n
     lengths = [max(0.0, float(c["end"]) - float(c["start"])) for c in chapters]
-    total = sum(lengths) or 1.0
-
-    if n > budget:
+    live = [i for i in range(n) if lengths[i] > 0]
+    if not live:
+        return [0] * n
+    # Count only chapters that can be illustrated: an empty span cannot take a
+    # frame, and letting it inflate the one-per-chapter floor would push the
+    # budget past the point where MIN_FRAME_GAP means anything.
+    budget = frame_budget(duration_sec, len(live), max_frames)
+    if len(live) > budget:
         counts = [0] * n
-        for i in sorted(range(n), key=lambda i: -lengths[i])[:budget]:
+        for i in sorted(live, key=lambda i: -lengths[i])[:budget]:
             counts[i] = 1
         return counts
 
-    raw = [budget * L / total for L in lengths]
-    counts = [max(1, int(r)) for r in raw]
+    weights = [lengths[i] * (CUE_WEIGHT if cue_flags[i] else 1.0) for i in range(n)]
+    total = sum(weights[i] for i in live)
+    raw = [budget * weights[i] / total if lengths[i] > 0 else 0.0 for i in range(n)]
+    counts = [max(1, int(raw[i])) if lengths[i] > 0 else 0 for i in range(n)]
+
     while sum(counts) > budget:
         biggest = counts.index(max(counts))
         if counts[biggest] <= 1:
@@ -113,8 +146,12 @@ def allocate_frames(chapters: list[dict], duration_sec: float, max_frames: int =
 
     leftover = budget - sum(counts)
     if leftover > 0:
-        order = sorted(range(n), key=lambda i: (-(raw[i] - int(raw[i])), -lengths[i]))
-        for i in order:
+        def remainder(i: int) -> float:
+            # A chapter lifted to 1 by the floor already has more than its
+            # share; it goes to the back of the queue for the leftovers.
+            return raw[i] - int(raw[i]) if raw[i] >= 1 else -1.0
+
+        for i in sorted(live, key=lambda i: (-remainder(i), -lengths[i])):
             if leftover <= 0:
                 break
             counts[i] += 1

@@ -242,16 +242,16 @@ def test_visual_cue_detected():
 def test_frame_budget_short_video_is_dense():
     from youtube_summary.frames import frame_budget
 
-    # 每 MIN_FRAME_GAP 秒一張：20 秒 → int(20 // 5) + 1 = 5
-    assert frame_budget(20) == 5
+    # 每 MIN_FRAME_GAP 秒一張：20 秒 → ceil(20 / 5) = 4
+    assert frame_budget(20) == 4
 
 
 def test_frame_budget_scales_with_duration():
     from youtube_summary.frames import frame_budget
 
-    assert frame_budget(45) == 10   # int(45 // 5) + 1
-    assert frame_budget(120) == 25  # int(120 // 5) + 1
-    assert frame_budget(400) == 81  # int(400 // 5) + 1
+    assert frame_budget(45) == 9   # ceil(45 / 5)
+    assert frame_budget(120) == 24 # ceil(120 / 5)
+    assert frame_budget(400) == 80 # ceil(400 / 5)
 
 
 def test_frame_budget_caps_at_max():

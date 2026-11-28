@@ -5,9 +5,9 @@ import pytest
 
 @pytest.mark.parametrize("duration,chapters,expected", [
     (19, 3, 4),
-    (30, 3, 7),
-    (60, 5, 13),
-    (300, 10, 61),
+    (30, 3, 6),
+    (60, 5, 12),
+    (300, 10, 60),
     (600, 8, 100),
 ])
 def test_budget_matches_the_density_rule(duration, chapters, expected):
@@ -106,3 +106,15 @@ def test_zero_span_chapter_returns_nothing():
     from youtube_summary.frames import pick_timestamps
 
     assert pick_timestamps({"start": 5.0, "end": 5.0}, "x" * 100, count=3) == []
+
+
+@pytest.mark.parametrize("duration", [5, 10, 50, 60, 100, 250, 500, 1000])
+def test_budget_keeps_the_minimum_gap(duration):
+    """預算算出來的間隔不得小於 MIN_FRAME_GAP。
+
+    舊公式 int(d // gap) + 1 在整除時多給一幀：100 秒給 21 張，間隔 4.76 秒。
+    """
+    from youtube_summary.frames import MIN_FRAME_GAP, frame_budget
+
+    budget = frame_budget(duration, 1)
+    assert duration / budget >= MIN_FRAME_GAP, (duration, budget, duration / budget)

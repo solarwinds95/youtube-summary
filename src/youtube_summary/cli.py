@@ -126,7 +126,7 @@ from .vtt import parse_vtt, pick_source
 from .transcribe import transcribe
 from .chapters import split_chapters
 from .summarize import summarize_all
-from .frames import allocate_frames, extract_frames, pick_timestamps
+from .frames import _has_visual_cue, allocate_frames, extract_frames, pick_timestamps
 from .render_md import render_markdown
 from .render_pdf import render_pdf
 from .render_html import render_html
@@ -257,11 +257,13 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir) -> dict:
     if needs_frames:
         video_path = fetch_video(url, tmp_dir)
         chapters_list = chapters
-        counts = allocate_frames(chapters, float(meta.get("duration") or 0))
+        cue_flags = [_has_visual_cue(c.get("text", "")) for c in chapters]
+        counts = allocate_frames(chapters, float(meta.get("duration") or 0), cue_flags=cue_flags)
         timestamps_all: list[float] = []
         for chapter, n_frames in zip(chapters_list, counts):
-            chapter_text = chapter.get("text", "") if isinstance(chapter, dict) else ""
-            timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
+            chapter_text = chapter.get("text", "")
+            if n_frames > 0:
+                timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
         frames_dir = out_dir / "frames"
         frames = extract_frames(video_path, timestamps_all, frames_dir)
 
@@ -322,11 +324,13 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
     # 抽幀
     video_path = fetch_video(url, output_dir)
     chapters_list = chapters
-    counts = allocate_frames(chapters, float(meta.get("duration") or 0))
+    cue_flags = [_has_visual_cue(c.get("text", "")) for c in chapters]
+    counts = allocate_frames(chapters, float(meta.get("duration") or 0), cue_flags=cue_flags)
     timestamps_all: list[float] = []
     for chapter, n_frames in zip(chapters_list, counts):
-        chapter_text = chapter.get("text", "") if isinstance(chapter, dict) else ""
-        timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
+        chapter_text = chapter.get("text", "")
+        if n_frames > 0:
+            timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
     frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
     
     # 重寫 MD（帶圖片）
