@@ -413,7 +413,16 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
 # ``opencc`` converts Simplified Chinese to Taiwanese Traditional. The binary
 # is resolved once at import time. A missing binary is reported as
 # RuntimeError so that callers only need to handle one exception type.
-_OPENCC_BIN = shutil.which("opencc") or "/opt/homebrew/bin/opencc"
+#
+# Lookup order: PATH first (which is /usr/bin/opencc on Debian, /opt/homebrew
+# on macOS), then the Homebrew location as a fallback for shells that do not
+# have it on PATH. Hard-coding Homebrew alone breaks on any Linux box, which
+# is where CI runs.
+_OPENCC_BIN = (
+    shutil.which("opencc")
+    or shutil.which("opencc", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin")
+    or "/opt/homebrew/bin/opencc"
+)
 _OPENCC_ARGS = (_OPENCC_BIN, "-c", "s2twp.json")
 _OPENCC_TIMEOUT_SECONDS = 30
 

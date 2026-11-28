@@ -33,7 +33,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            ffmpeg poppler-utils fontconfig \
+            ffmpeg poppler-utils fontconfig opencc \
             libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
             fonts-noto-cjk
           # yt-dlp is a Python program; install it as a tool, not a dependency.
