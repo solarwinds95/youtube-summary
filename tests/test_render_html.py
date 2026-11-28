@@ -368,7 +368,7 @@ def test_css_has_explicit_background():
 
 def test_desktop_two_column_order(tmp_path):
     """1200px 兩欄：nav 必須用 order 或 DOM 順序排在 article 之前。"""
-    from youtube_summary.render_html import _build_css, render_html
+    from youtube_summary.render_html import _build_css
     css = _build_css()
     # 1200px 媒體查詢區塊要含 order 或 flex-direction
     idx = css.find("min-width: 1200px")
@@ -421,7 +421,6 @@ def test_html_without_frames_has_no_images(tmp_path):
 
 def test_frame_filename_with_quote_is_escaped():
     """檔名含雙引號不能破壊 src 屬性。"""
-    from pathlib import Path
 
     from youtube_summary.render_html import _build_chapter_section
 

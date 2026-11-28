@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import argparse
 import json
-import os
 import re
 import sys
 import shutil
@@ -331,7 +330,11 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
         chapter_text = chapter.get("text", "")
         if n_frames > 0:
             timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
-    frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
+    raw_frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
+    # extract_frames 在抽失敗時於該位置回 None（保留位置，不壓縮）。
+    # renderer 收到 None 會 Path(None) → TypeError，所以在這裡濾掉。
+    # 完整的「每章分組」契約由 D1 工單 01 處理；這裡只保證不會炸。
+    frames = [p for p in raw_frames if p is not None]
     
     # 重寫 MD（帶圖片）
     results: dict = {"md": None, "pdf": None, "html": None}
@@ -402,7 +405,7 @@ def main(argv=None) -> int:
     }
 
     # 層 4：磁碟空間檢查（用 output_dir 的 parent，因為 output_dir 可能不存在）
-    _check_disk_space(output_dir, required_mb=_REQUIRED_MB)
+    _check_disk_space(Path(output_dir), required_mb=_REQUIRED_MB)
 
     # 層 1：中間檔寫進 .tmp/<video_id>
     tmp_root = Path(output_dir) / ".tmp" / video_id

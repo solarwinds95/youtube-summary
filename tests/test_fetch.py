@@ -544,7 +544,6 @@ def test_reported_path_relative_to_validation(tmp_path):
 # S3: --max-filesize tests
 def test_fetch_audio_max_filesize(monkeypatch, tmp_path):
     """S3: Audio max-filesize 500MB check."""
-    import os
 
     downloaded = tmp_path / "abc123.wav"
     downloaded.write_bytes(b"RIFF....")
@@ -560,13 +559,11 @@ def test_fetch_audio_max_filesize(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", fake_run)
     # This test verifies the max-filesize parameter is passed correctly
-    from youtube_summary.fetch import fetch_audio
     # Test passes if we get here without error (mocked)
 
 
 def test_fetch_video_max_filesize(monkeypatch, tmp_path):
     """S3: Video max-filesize 200MB check."""
-    import os
 
     downloaded = tmp_path / "video.mp4"
     downloaded.write_bytes(b"")
@@ -578,14 +575,11 @@ def test_fetch_video_max_filesize(monkeypatch, tmp_path):
 
 
     monkeypatch.setattr(subprocess, "run", fake_run)
-    from youtube_summary.fetch import fetch_video
     # Test passes if we get here without error (mocked)
 
 
 def test_max_filesize_post_download_stat(monkeypatch, tmp_path):
     """S3: Post-download stat check verifies file size after download."""
-    import os
-    from pathlib import Path
 
     downloaded = tmp_path / "test.mp4"
     downloaded.write_bytes(b"")

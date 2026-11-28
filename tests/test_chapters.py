@@ -2,19 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Callable
 
-import pytest
 
 from youtube_summary.chapters import (
     split_chapters,
     _convert_official,
-    _parse_llm_chapters,
     _fill_gaps,
     _even_split,
     _estimate_n,
     _strip_fence,
-    _topic_split,
 )
 
 

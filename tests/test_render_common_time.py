@@ -54,7 +54,6 @@ def test_all_renderers_share_one_fmt_time():
 def test_pdf_timerange_matches_md_across_the_hour(tmp_path):
     """PDF 與 MD 同一章的時間範圍字串必須相同。"""
     from youtube_summary.render_md import render_markdown
-    from youtube_summary.render_pdf import render_pdf
 
     meta = {"id": "abc12345678", "title": "T", "duration": 7200, "channel": "c"}
     summary = {"overall": "總結", "chapters": [

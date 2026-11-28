@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 
 import pytest
@@ -339,7 +338,6 @@ def test_parse_vtt_blank_cue_is_dropped() -> None:
 
 def test_to_taiwan_propagates_opencc_failure(monkeypatch) -> None:
     """opencc 非零退出時必須 raise，不能靜默回傳原文。"""
-    import subprocess as sp
 
     import youtube_summary.vtt as m
 

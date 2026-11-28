@@ -9,6 +9,14 @@ description = "Local-only endpoint guard for provider configuration"
 readme = "README.md"
 requires-python = ">=3.9"
 
+# Runtime dependencies. Previously undeclared: they were only present because
+# the development venv happened to have them transitively. A clean
+# `pip install -e .` then failed at render_pdf with ImportError.
+dependencies = [
+    "weasyprint>=60",   # render_pdf.py: from weasyprint import HTML
+    "pillow>=10",       # frames.py: verify_vision_env builds a probe image
+]
+
 [tool.setuptools.packages.find]
 where = ["src"]
 
@@ -17,7 +25,12 @@ youtube-summary = "youtube_summary.cli:main"
 
 
 [project.optional-dependencies]
-test = ["pytest>=7.0", "pytest-socket>=0.7.0"]
+test = [
+    "pytest>=7.0",
+    "pytest-socket>=0.7.0",
+    "ruff>=0.6",
+    "mypy>=1.10",
+]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -33,3 +46,43 @@ paths_to_mutate = ["src/youtube_summary/"]
 tests_dir = ["tests/"]
 # 只跑單元測試：整合測試要網路，突變掃描時不需要也跑不了。
 pytest_add_cli_args_test_selection = ["tests/", "-m", "not integration", "-q"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py39"
+# mutmut writes a mutated copy of the source tree here; not our code.
+exclude = ["mutants", ".venv", "build", "dist"]
+
+[tool.ruff.lint]
+# Start narrow: only rules that catch the failures actually seen in review.
+#   F821 undefined name      -> the "renamed the variable, missed a use" bug
+#   F811 redefinition        -> two definitions of the same function
+#   F401 unused import       -> dead imports AI leaves behind
+#   E9   syntax errors
+# F841 (unused local) is off: tests assign fixtures to assert on side effects,
+# and 505 hits were all that pattern, not real defects.
+select = ["E9", "F401", "F811", "F821", "F541"]
+ignore = []
+
+[tool.mypy]
+python_version = "3.10"
+# Scope: catch signature/contract mismatches between our own modules.
+# Not: re-derive the types of unannotated dicts. check_untyped_defs off,
+# because chapters.py builds dicts incrementally and mypy then reports
+# "unsupported operand for > (int and object)" on code that works and is
+# covered by tests. Turn it on only if those modules gain TypedDicts.
+check_untyped_defs = false
+disallow_untyped_defs = false
+warn_redundant_casts = true
+warn_unused_ignores = true
+ignore_missing_imports = true
+files = ["src"]
+
+[[tool.mypy.overrides]]
+module = ["youtube_summary.chapters"]
+# Chapter dicts are built by hand; mypy cannot see the key types.
+ignore_errors = true
+
+[[tool.mypy.overrides]]
+module = ["weasyprint.*"]
+ignore_missing_imports = true

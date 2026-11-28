@@ -215,8 +215,13 @@ def pick_timestamps(chapter: dict, chapter_text: str, count: int = 0) -> list[fl
 
 # ── 抽幀 ──────────────────────────────────────────────────────────
 
-def extract_frames(video: Path, timestamps: list[float], outdir: Path) -> list[Path]:
-    """用 ffmpeg 抽幀成 JPG，寬度 960。回傳產出的 Path 清單。"""
+def extract_frames(video: Path, timestamps: list[float],
+                   outdir: Path) -> list[Path | None]:
+    """用 ffmpeg 抽幀成 JPG，寬度 960。
+
+    回傳的 list 與 timestamps 等長，抽失敗的位置是 None（不是壓縮掉）。
+    呼叫端要靠位置對應章節；壓縮會讓第 3 章的圖跑到第 2 章。
+    """
     outdir.mkdir(parents=True, exist_ok=True)
 
     def _extract_one(t: float) -> Path | None:
@@ -225,7 +230,7 @@ def extract_frames(video: Path, timestamps: list[float], outdir: Path) -> list[P
             "ffmpeg", "-ss", str(t), "-i", str(video),
             "-frames:v", "1", "-q:v", "2",
             "-vf", (
-                f"scale='min(960,iw)':"
+                "scale='min(960,iw)':"
                 "'min(1998,ih*min(960,iw)/iw)'"
             ),
             str(out_path), "-y",

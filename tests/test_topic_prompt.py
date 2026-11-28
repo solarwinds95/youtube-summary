@@ -1,6 +1,5 @@
 """_build_topic_prompt 的行為驗證（chapter-splitting prompt）。"""
 
-import pytest
 
 from youtube_summary.chapters import (
     _build_topic_prompt,

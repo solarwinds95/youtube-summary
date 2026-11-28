@@ -2,7 +2,7 @@
 import sys, os
 D = "/Volumes/Mini_4TB/ai_dev/repos/youtube-summary"
 sys.path.insert(0, os.path.join(D, "src"))
-from youtube_summary.vtt import parse_vtt, pick_source, to_taiwan, _merge_duplicate_rows
+from youtube_summary.vtt import parse_vtt, pick_source
 
 ok = 0; bad = []
 def t(name, fn):
@@ -70,8 +70,7 @@ print(f"PASS {ok}/{ok+len(bad)}")
 for b in bad: print(f"FAIL: {b}")
 sys.exit(1 if bad else 0)
 # Fetch layer hostile tests (S1-S5)
-from youtube_summary.fetch import _check_url_hostname, fetch_meta, FetchError
-import urllib.parse
+from youtube_summary.fetch import _check_url_hostname
 
 # S1: URL hostname whitelist bypass attempts
 def test_hostname_exact_match_only():

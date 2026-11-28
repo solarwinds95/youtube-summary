@@ -452,7 +452,6 @@ def test_non_http_scheme_is_a_violation_even_on_whitelisted_host(
 
 def test_default_whitelist_is_not_empty() -> None:
     """預設白名單必须非空，否则工具允许任何輸出目錄。"""
-    import youtube_summary.local_guard as local_guard
     # 讀取模組級預設值（在 monkeypatch 效應範圍之外）
     # 用 importlib 重新載入以取得乾淨狀態
     import importlib

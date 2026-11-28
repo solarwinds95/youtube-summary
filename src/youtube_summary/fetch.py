@@ -7,7 +7,6 @@ import shutil
 import tempfile
 import subprocess
 import sys
-import time
 from urllib.parse import urlparse
 from pathlib import Path
 ALLOWED_URL_HOSTS = frozenset({

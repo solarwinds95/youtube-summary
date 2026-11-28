@@ -70,7 +70,7 @@ def _make_silent_wav(path: Path, seconds: int = 2) -> None:
     """產生純靜音 WAV（16 kHz mono PCM）。"""
     subprocess.run(
         ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         f"anullsrc=r=16000:cl=mono", "-t", str(seconds),
+         "anullsrc=r=16000:cl=mono", "-t", str(seconds),
          "-c:a", "pcm_s16le", str(path)],
         check=True, capture_output=True,
     )

@@ -1,6 +1,5 @@
 """測試 render_md（ticket 08）。純字串處理，不碰 LLM 與實際圖片。"""
 
-from pathlib import Path
 
 import pytest
 

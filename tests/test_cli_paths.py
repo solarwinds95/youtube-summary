@@ -1,6 +1,5 @@
 """cli.py 的路徑處理。"""
 
-from pathlib import Path
 
 from youtube_summary.cli import _check_disk_space
 

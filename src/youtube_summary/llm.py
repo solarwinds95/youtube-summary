@@ -70,7 +70,7 @@ def assert_local(url: str) -> None:
         ) from exc
 
     for family, _, _, _, sockaddr in infos:
-        ip = sockaddr[0]
+        ip = str(sockaddr[0])
         # Handle IPv4-mapped IPv6: ::ffff:192.168.x.x
         if ip.startswith("::ffff:"):
             ip = ip.split(":")[-1]

@@ -66,14 +66,14 @@ def test_parse_formats_dedup():
 
 
 def test_parse_formats_unknown_value():
-    from youtube_summary.cli import parse_formats, CLIError
+    from youtube_summary.cli import parse_formats
     with pytest.raises(CLIError) as exc:
         parse_formats("md,bogus")
     assert "bogus" in str(exc.value)
 
 
 def test_parse_formats_empty():
-    from youtube_summary.cli import parse_formats, CLIError
+    from youtube_summary.cli import parse_formats
     with pytest.raises(CLIError):
         parse_formats("")
 
@@ -108,7 +108,7 @@ def test_check_reuse_missing_dir(tmp_path):
 
 
 def test_check_duration_over_2h_no_yes():
-    from youtube_summary.cli import check_duration, CLIError
+    from youtube_summary.cli import check_duration
     with pytest.raises(CLIError) as exc:
         check_duration(7201, False)
     assert "7201" in str(exc.value) or "--yes" in str(exc.value)

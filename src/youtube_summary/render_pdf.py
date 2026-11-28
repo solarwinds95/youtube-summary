@@ -6,7 +6,6 @@
 from __future__ import annotations
 
 import html
-import re
 from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -14,7 +13,7 @@ from typing import Mapping, Sequence
 from weasyprint import HTML
 
 
-from .errors import RenderError, PDFError
+from .errors import PDFError
 from .render_common import fmt_range, fmt_time, slugify
 
 

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import pytest
 
 from youtube_summary.textnorm import normalize_punct
 

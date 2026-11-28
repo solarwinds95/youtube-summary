@@ -8,7 +8,6 @@ from pathlib import Path
 import pytest
 
 from youtube_summary.frames import (
-    VISUAL_CUES,
     FrameError,
     _cue_timestamps,
     _dense_timestamps,
