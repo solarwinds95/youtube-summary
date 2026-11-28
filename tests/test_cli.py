@@ -734,6 +734,61 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
     assert (tmp_path / "x.md").exists(), "產物被删了"
 
 
+
+def test_pipeline_blocks_zero_count_from_pick_timestamps(monkeypatch, tmp_path):
+    """cli 的守衛必須真的存在：count=0 不得進 pick_timestamps。
+
+    拆掉 cli 的 `if n_frames > 0:` 後，這條必須紅。
+    """
+    out_dir = tmp_path / "out"; out_dir.mkdir()
+
+    def mock_fetch_meta(url):
+        return {"id": "x", "title": "t", "duration": 100.0}
+
+    def mock_pick_source(meta, prefer="auto"):
+        return {"kind": "manual", "lang": "en"}
+
+    chapters = [
+        {"index": 0, "title": "c0", "start": 0.0, "end": 30.0, "text": "a"},
+        {"index": 1, "title": "c1", "start": 30.0, "end": 60.0, "text": "b"},
+        {"index": 2, "title": "c2", "start": 60.0, "end": 100.0, "text": "c"},
+    ]
+    summarized = [
+        {**c, "zh": c["text"], "en": None} for c in chapters
+    ]
+
+    seen: list[int] = []
+
+    def spy_pick_timestamps(chapter, chapter_text, count=0):
+        seen.append(count)
+        return []
+
+    monkeypatch.setattr(cli, "fetch_meta", mock_fetch_meta)
+    monkeypatch.setattr(cli, "pick_source", mock_pick_source)
+    monkeypatch.setattr(
+        cli, "acquire_transcript",
+        lambda *a, **k: ([{"start": 0.0, "end": 100.0, "text": "x"}], "manual"),
+    )
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: chapters)
+    monkeypatch.setattr(
+        cli, "summarize_all", lambda *a, **k: (summarized, "總結"),
+    )
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: out_dir / "x.md")
+    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: [])
+    # 讓 allocate_frames 回傳含 0 的配額，驗證 cli 守衛是否攔住
+    monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [2, 0, 1])
+    monkeypatch.setattr(cli, "pick_timestamps", spy_pick_timestamps)
+
+    cli.run_pipeline(
+        "https://youtu.be/x",
+        {"format": ["md", "pdf"], "no_frames": False, "yes": True, "lang": "zh-TW"},
+        tmp_path,
+        out_dir,
+    )
+    assert 0 not in seen, f"count=0 不該進 pick_timestamps，實際：{seen}"
+    assert seen == [2, 1], f"只該呼叫非零配額，實際：{seen}"
+
 def test_dunder_main_exists_and_callable():
     """`python -m youtube_summary` 入口必須存在。"""
     from youtube_summary import __main__ as dunder_main

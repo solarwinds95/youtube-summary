@@ -110,6 +110,22 @@ def test_zero_count_does_not_reach_the_legacy_sampler():
     assert guarded == budget, guarded
     assert unguarded > budget, f"測試前提失效：count=0 沒有多產幀（{unguarded}）"
 
+def test_cue_flags_length_must_match_chapters():
+    """cue_flags 與 chapters 必須等長，否則就是呼叫端 bug。"""
+    import pytest as _pytest
+
+    from youtube_summary.frames import allocate_frames
+
+    chapters = [{"start": 0, "end": 50}, {"start": 50, "end": 100}]
+    with _pytest.raises(ValueError, match="cue_flags"):
+        allocate_frames(chapters, 100, cue_flags=[True])
+    with _pytest.raises(ValueError, match="cue_flags"):
+        allocate_frames(chapters, 100, cue_flags=[True, False, True])
+    # 超預算分支也要擋（200 章但只給 1 個 flag）
+    many = [{"start": i * 10, "end": (i + 1) * 10} for i in range(200)]
+    with _pytest.raises(ValueError, match="cue_flags"):
+        allocate_frames(many, 2000, cue_flags=[True])
+
 
 def test_dead_chapters_do_not_inflate_the_budget():
     """空的章節不算進 frame_budget 的章節數。

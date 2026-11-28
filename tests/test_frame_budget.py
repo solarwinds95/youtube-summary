@@ -108,13 +108,18 @@ def test_zero_span_chapter_returns_nothing():
     assert pick_timestamps({"start": 5.0, "end": 5.0}, "x" * 100, count=3) == []
 
 
-@pytest.mark.parametrize("duration", [5, 10, 50, 60, 100, 250, 500, 1000])
+@pytest.mark.parametrize("duration", [5, 10, 45, 50, 60, 99, 100, 101, 250, 499, 500, 1000])
 def test_budget_keeps_the_minimum_gap(duration):
-    """預算算出來的間隔不得小於 MIN_FRAME_GAP。
+    """相鄰兩張的間隔不得小於 MIN_FRAME_GAP。
 
-    舊公式 int(d // gap) + 1 在整除時多給一幀：100 秒給 21 張，間隔 4.76 秒。
+    預算 N 張把全片分成 N-1 個區間，所以間隔是 duration / (N - 1)，
+    不是 duration / N。舊公式 int(d // gap) + 1 在整除時多給一幀：
+    100 秒給 21 張，19 個區間各 5.26 秒，但平均每張只 4.76 秒。
     """
     from youtube_summary.frames import MIN_FRAME_GAP, frame_budget
 
     budget = frame_budget(duration, 1)
-    assert duration / budget >= MIN_FRAME_GAP, (duration, budget, duration / budget)
+    if budget == 1:
+        return
+    gap = duration / (budget - 1)
+    assert gap >= MIN_FRAME_GAP, (duration, budget, gap)

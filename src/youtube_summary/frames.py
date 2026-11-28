@@ -119,6 +119,10 @@ def allocate_frames(
         return []
     if cue_flags is None:
         cue_flags = [False] * n
+    if len(cue_flags) != n:
+        raise ValueError(
+            f"cue_flags has {len(cue_flags)} entries but there are {n} chapters"
+        )
     lengths = [max(0.0, float(c["end"]) - float(c["start"])) for c in chapters]
     live = [i for i in range(n) if lengths[i] > 0]
     if not live:
