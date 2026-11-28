@@ -51,3 +51,74 @@ def test_missing_output_dir_is_created(tmp_path, monkeypatch):
     main(["https://vimeo.com/123456789", "--output", str(target), "--yes"])
 
     assert target.is_dir(), "輸出目錄最終沒有被建立"
+
+
+def test_default_output_dir_passes_own_guard(monkeypatch, tmp_path):
+    """不改輸出目錄時的預設值，必須通過 local_guard 的檢查。
+
+    2026-11-28：把預設從 /Volumes/... 改成 ~/ai_workspace/... 時忘了同步
+    白名單，結果 `youtube-summary <url>` 一執行就被自己的 guard 拒絕。
+
+    這個測試必須呼叫 main 真正的推導邏輯，不能自己重算期望值——否則
+    cli.py 怎麼改它都會過（第一版就是這樣，改壞了仍然綠）。
+    """
+    import youtube_summary.cli as cli
+
+    monkeypatch.delenv("YT_OUTPUT_DIR", raising=False)
+
+    # 攔住「真正開始做事」之前的最後一步，把推導出來的 output_dir 接走
+    captured = {}
+
+    def stop_here(*a, **k):
+        raise RuntimeError("stop after output_dir is derived")
+
+    monkeypatch.setattr(cli, "enforce_local_only", stop_here)
+
+    # 再攔一層，取得 main 傳給 guard 的實際路徑
+    def capture(config, output_dir):
+        captured["output_dir"] = output_dir
+        raise RuntimeError("stop")
+
+    monkeypatch.setattr(cli, "enforce_local_only", capture)
+
+    try:
+        cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                  "-o", None] if False else
+                 ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"])
+    except (RuntimeError, SystemExit):
+        pass
+
+    assert "output_dir" in captured, "沒能攔到 output_dir"
+    derived = captured["output_dir"]
+
+    from youtube_summary.local_guard import ALLOWED_OUTPUT_DIRS, check_local_only
+
+    config = {
+        "providers": [{"baseUrl": "http://127.0.0.1:1234/v1"}],
+        "model": {"fallbacks": []},
+    }
+    violations = check_local_only(config, derived)
+    assert violations == [], (
+        f"預設輸出路徑 {derived} 被自己的白名單拒絕：{violations}。"
+        f"白名單是 {ALLOWED_OUTPUT_DIRS}。"
+        f"修法：讓 cli.py 從 ALLOWED_OUTPUT_DIRS[0] 推導預設值。"
+    )
+
+
+def test_extra_allowed_dirs_from_env(monkeypatch, tmp_path):
+    """YT_ALLOWED_OUTPUT_DIRS 可以為別台機器宣告自己的根目錄。"""
+    import importlib
+
+    import youtube_summary.local_guard as lg
+
+    monkeypatch.setenv("YT_ALLOWED_OUTPUT_DIRS", str(tmp_path))
+    reloaded = importlib.reload(lg)
+    try:
+        assert str(tmp_path) in reloaded.ALLOWED_OUTPUT_DIRS, (
+            f"環境變數指定的路徑未進入白名單：{reloaded.ALLOWED_OUTPUT_DIRS}"
+        )
+        # 預設的本機路徑仍在（不能被環境變數取代）
+        assert "/Volumes/Mini_4TB/ai_workspace" in reloaded.ALLOWED_OUTPUT_DIRS
+    finally:
+        monkeypatch.delenv("YT_ALLOWED_OUTPUT_DIRS", raising=False)
+        importlib.reload(lg)

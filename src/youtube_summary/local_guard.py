@@ -23,7 +23,17 @@ __all__ = ["check_local_only", "enforce_local_only"]
 ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "192.168.88.3"})
 
 # 輸出目錄白名單：僅允許寫入這些根目錄下的子路徑。
-ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_workspace",)
+#
+# The default is this machine's workspace. A second entry comes from
+# $YT_ALLOWED_OUTPUT_DIRS (os.pathsep-separated) so that a different machine --
+# a CI runner, another user -- can declare its own root without editing source.
+# Widening the built-in tuple to include a home-relative path would silently
+# allow writes into any user's home, which is what this guard exists to stop.
+_DEFAULT_ALLOWED_OUTPUT_DIRS = ("/Volumes/Mini_4TB/ai_workspace",)
+_EXTRA_ALLOWED_OUTPUT_DIRS = tuple(
+    p for p in os.environ.get("YT_ALLOWED_OUTPUT_DIRS", "").split(os.pathsep) if p
+)
+ALLOWED_OUTPUT_DIRS = _DEFAULT_ALLOWED_OUTPUT_DIRS + _EXTRA_ALLOWED_OUTPUT_DIRS
 
 # 二進位執行檔白名單：command 必須等於其中一項絕對路徑（不是目錄前綴）。
 # 只有在 provider 無 baseUrl 時檢查；有 baseUrl 則忽略 command 二進位檢查。

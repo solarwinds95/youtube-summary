@@ -366,13 +366,17 @@ def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    # Default output: env var, then a path under the user's home.
-    # Never a hardcoded /Volumes path -- that only exists on one machine, and
-    # `local_guard` will reject it anyway on any other.
+    # Default output: --output, then $YT_OUTPUT_DIR, then the first entry of the
+    # guard's own allowlist. Deriving it from the allowlist (rather than from
+    # Path.home()) is what keeps a bare `youtube-summary <url>` from being
+    # rejected by enforce_local_only on the very next line -- the guard permits
+    # writes only inside those roots, so the default has to be one of them.
+    from .local_guard import ALLOWED_OUTPUT_DIRS
+
     output_dir = (
         args.output
         or os.environ.get("YT_OUTPUT_DIR")
-        or str(Path.home() / "ai_workspace" / "youtube_summary")
+        or str(Path(ALLOWED_OUTPUT_DIRS[0]) / "youtube_summary")
     )
 
     # enforce_local_only 不可包在 try/except Exception 裡，
