@@ -225,9 +225,15 @@ def test_zero_duration_raises(monkeypatch: pytest.MonkeyPatch) -> None:
         _silence_ratio(Path("whatever.wav"))
 
 
-@pytest.mark.integration
 def test_pure_silence_returns_empty(tmp_path: Path) -> None:
-    """純靜音檔 transcribe() 回 []（不幻覺）"""
+    """純靜音檔 transcribe() 回 []（不幻覺）。
+
+    Runs in CI: pure silence is rejected before the MLX ASR subprocess is
+    reached, so it needs only ffmpeg (installed by the workflow). It was
+    marked integration, which excluded the only test covering the
+    silence-gate -- a regression there would have shipped unnoticed.
+    Verified: passes with MLX_ASR_PYTHON pointing at a nonexistent path.
+    """
     from youtube_summary.transcribe import transcribe
 
     wav = tmp_path / "silent.wav"

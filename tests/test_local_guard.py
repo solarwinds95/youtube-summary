@@ -428,22 +428,27 @@ def test_nonexistent_dir_in_whitelist_is_not_a_violation(
     assert check_local_only(_config([]), str(missing)) == []
 
 
-@pytest.mark.local_env
 def test_non_http_scheme_is_a_violation_even_on_whitelisted_host(
     tmp_path: Path, monkeypatch
 ) -> None:
     """ftp:// 或 file:// 即使 host 在白名單內也必須拒絕。
 
-    只在本機有效：需要 /Volumes/Mini_4TB/ai_workspace 存在。
-    CI 用 local_env marker 跳過。
+    Runs everywhere: the scheme rule is about the URL, not the filesystem.
+    The output directory is injected into the allowlist so the test does not
+    depend on any real mount existing. It was previously marked local_env and
+    used /Volumes/... + os.makedirs(), which meant CI skipped the only test
+    covering the scheme rule -- widening _LOCAL_SCHEMES typed ftp:// would not
+    have failed anything.
     """
     import youtube_summary.local_guard as lg
     # Save original ALLOWED_OUTPUT_DIRS to restore after test
     original_dirs = lg.ALLOWED_OUTPUT_DIRS
     try:
-        # Ensure the default whitelist path exists for the test
-        real = "/Volumes/Mini_4TB/ai_workspace"
+        # Use a temp dir we control and declare it allowed, instead of relying
+        # on a machine-specific path being mounted.
+        real = str(tmp_path / "out")
         os.makedirs(real, exist_ok=True)
+        lg.ALLOWED_OUTPUT_DIRS = (real,)
         config = _config([{"baseUrl": "ftp://127.0.0.1/data"}])
         result = check_local_only(config, real)
         # ftp:// 雖然 host 在 127.0.0.1 白名單內，卻應該被拒絕

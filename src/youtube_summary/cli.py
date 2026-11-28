@@ -331,11 +331,22 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
         chapter_text = chapter.get("text", "")
         if n_frames > 0:
             timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
-    raw_frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
-    # extract_frames 在抽失敗時於該位置回 None（保留位置，不壓縮）。
-    # renderer 收到 None 會 Path(None) → TypeError，所以在這裡濾掉。
-    # 完整的「每章分組」契約由 D1 工單 01 處理；這裡只保證不會炸。
-    frames = [p for p in raw_frames if p is not None]
+    frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
+    # Do NOT filter out None here. extract_frames returns one entry per
+    # timestamp with None where extraction failed, and the position is the
+    # only thing tying an image to its chapter. Filtering compresses the list
+    # and shifts every later chapter onto the previous chapter's image --
+    # measured: 3 chapters x 2 frames, drop index 1, chapter 2 then renders
+    # chapter 1's second image.
+    #
+    # The three renderers already guard None (render_md.py:106,
+    # render_html.py:83, render_pdf.py:203), so passing the list through is
+    # both safe and position-preserving.
+    #
+    # The deeper defect -- renderers index frames[i-1], one slot per chapter,
+    # while the list holds every chapter's frames flattened -- is D1 ticket 01.
+    # Until that lands, a multi-frame-per-chapter run assigns the wrong image
+    # to chapters 2..n even with zero failures.
     
     # 重寫 MD（帶圖片）
     results: dict = {"md": None, "pdf": None, "html": None}

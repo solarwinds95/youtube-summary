@@ -82,7 +82,7 @@ def _render_header(meta: dict, summary: dict) -> str:
 
 
 def _render_chapter(chapter: dict, idx: int,
-                    frames: list[Path] | None) -> str:
+                    frames: list[Path | None] | None) -> str:
     title = _escape_md(str(chapter.get("title", "") or ""))
     timerange = fmt_range(
         float(chapter.get("start", 0) or 0),
@@ -113,7 +113,7 @@ def _render_chapter(chapter: dict, idx: int,
 
 
 def render_markdown(summary: dict, meta: dict,
-                    frames: list[Path] | None = None,
+                    frames: list[Path | None] | None = None,
                     outdir: Path | None = None) -> Path:
     """輸出 {video_id}-{slug}.md，回傳寫入路徑。"""
     if not meta.get("id"):
@@ -138,6 +138,8 @@ def render_markdown(summary: dict, meta: dict,
     if frames and chapter_frames is None:
         tail: list[str] = ["", "## 畫面截圖"]
         for p in frames:
+            if p is None:          # extraction failed at this position
+                continue
             fp = Path(p)
             tail.append(f"![{fp.name}](frames/{fp.name})")
         parts.append("\n".join(tail))
