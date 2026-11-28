@@ -89,6 +89,20 @@ for path in sorted(pathlib.Path("tests").glob("*.py")):
             f"(directly or through a helper) with no local_env marker"
         )
 
+# The integration marker only skips when the run selects it. A CI command that
+# omits `-m "not integration"` will execute every integration test, and those
+# reach the network and macOS tools. Check the workflow says so.
+wf = pathlib.Path(".github/workflows/ci.yml")
+if wf.exists():
+    text = wf.read_text()
+    for line in text.splitlines():
+        if "pytest" in line and "run:" in line:
+            if "not integration" not in line:
+                problems.append(
+                    f"  .github/workflows/ci.yml: CI runs `{line.strip()}` "
+                    f"without excluding integration tests"
+                )
+
 if problems:
     print("CI WILL FAIL on these (programs absent from ubuntu-latest):")
     print("\n".join(problems))

@@ -64,7 +64,7 @@ jobs:
       #                  developer machine and cannot exist on a runner.
       #                  Those three tests stay meaningful locally.
       - name: Test
-        run: pytest -q -m "not local_env"
+        run: pytest -q -m "not local_env and not integration"
 
       # Prove the package actually assembles. A module can import in the test
       # environment and still fail to build if packaging metadata is wrong.
