@@ -5,3 +5,11 @@ __pycache__/
 src/*.egg-info/
 TASK.md
 .openclaw/
+
+# mutmut writes a mutated copy of the source tree here
+mutants/
+
+# local outputs
+dist/
+build/
+*.egg-info/
