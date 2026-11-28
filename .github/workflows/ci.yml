@@ -14,7 +14,7 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - uses: actions/checkout@v4
@@ -23,6 +23,21 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
+
+      # System tools the code shells out to. The first CI run failed with 72
+      # FileNotFoundError: ffmpeg (frame extraction) and 292 yt-dlp mentions
+      # (fetch layer). weasyprint needs pango/cairo at import time, which the
+      # wheel does not bundle. None of these are Python packages, so the
+      # manifest cannot express them -- the runner has to install them.
+      - name: System dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ffmpeg \
+            libpango-1.0-0 libpangoft2-1.0-0 libcairo2 libgdk-pixbuf-2.0-0 \
+            fonts-noto-cjk
+          # yt-dlp is a Python program; install it as a tool, not a dependency.
+          python -m pip install --upgrade yt-dlp
 
       # Install from the manifest, never from a pre-built environment.
       # This is the step that catches an undeclared runtime dependency:
@@ -43,8 +58,6 @@ jobs:
 
       # Tests run offline by design: addopts carries --disable-socket, and
       # anything needing the network is marked `integration` and skipped.
-      # The local LM Studio host in --allow-hosts does not exist on the runner,
-      # which is fine because no test reaches for it.
       - name: Test
         run: pytest -q
 
