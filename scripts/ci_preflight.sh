@@ -103,6 +103,37 @@ if wf.exists():
                     f"without excluding integration tests"
                 )
 
+# Absolute paths that leak this machine into the code. A hardcoded
+# /opt/homebrew or /Volumes path is invisible until a different machine runs
+# it -- one of the six red CI runs was exactly this (_OPENCC_BIN fell back to
+# /opt/homebrew/bin/opencc).
+#
+# Allowed without justification, because the path IS the behaviour:
+#   local_guard.py  -- the allowlist is by definition machine-specific
+#   tests/*         -- a test may assert against this machine (mark local_env)
+# Everything in src/ needs scrubbing or, if it must stay, a comment saying why.
+ALLOWED_PATH_FILES = {"local_guard.py"}
+import re as _re
+ABS = _re.compile(r'"(/(?:opt|usr/local|Users|home|Volumes|private)/[^"]*)"')
+
+for py in sorted(pathlib.Path("src").rglob("*.py")):
+    if py.name in ALLOWED_PATH_FILES:
+        continue
+    for i, line in enumerate(py.read_text().splitlines(), 1):
+        stripped = line.strip()
+        if stripped.startswith("#"):
+            continue
+        m = ABS.search(line)
+        if not m:
+            continue
+        # A fallback after shutil.which(...) is defensible; still name it.
+        if "shutil.which" in line or "which(" in line:
+            continue
+        problems.append(
+            f"  src/{py.name}:{i}  hardcodes {m.group(1)}"
+            f"  (machine-specific; derive it or document why)"
+        )
+
 if problems:
     print("CI WILL FAIL on these (programs absent from ubuntu-latest):")
     print("\n".join(problems))

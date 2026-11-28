@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import re
 import sys
@@ -27,7 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="youtube-summary")
     parser.add_argument("url", help="YouTube 影片網址")
     parser.add_argument("-o", "--output", dest="output",
-                        help="輸出目錄（預設 /Volumes/Mini_4TB/ai_workspace/youtube_summary）")
+                        help="輸出目錄（預設 $YT_OUTPUT_DIR 或 ~/ai_workspace/youtube_summary）")
     parser.add_argument("-f", "--force", dest="force", action="store_true",
                         help="覆蓋已存在的輸出")
     parser.add_argument("-y", "--yes", dest="yes", action="store_true",
@@ -365,7 +366,14 @@ def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
-    output_dir = args.output or "/Volumes/Mini_4TB/ai_workspace/youtube_summary"
+    # Default output: env var, then a path under the user's home.
+    # Never a hardcoded /Volumes path -- that only exists on one machine, and
+    # `local_guard` will reject it anyway on any other.
+    output_dir = (
+        args.output
+        or os.environ.get("YT_OUTPUT_DIR")
+        or str(Path.home() / "ai_workspace" / "youtube_summary")
+    )
 
     # enforce_local_only 不可包在 try/except Exception 裡，
     # 讓 SystemExit 穿透出去

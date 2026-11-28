@@ -20,7 +20,11 @@ class NoAudioTrack(Exception):
     """檔案無音軌（合法輸入，只是沒有可轉錄內容）。"""
 
 
-_MLX_ASR_PYTHON_DEFAULT = "/Users/penny.ai/.openclaw/tools/mlx-asr-venv/bin/python"
+# Resolved at call time, not import time: the venv lives in the user's home and
+# a hardcoded absolute path would point at someone else's machine. The env var
+# wins; this is the fallback when it is unset.
+def _mlx_asr_python_default() -> str:
+    return str(Path.home() / ".openclaw" / "tools" / "mlx-asr-venv" / "bin" / "python")
 
 # 呼叫專屬 venv 的 python，執行這段腳本；stdout 必須只有一行 JSON。
 _MLX_ASR_SCRIPT = '''
@@ -38,7 +42,7 @@ def _mlx_asr_python() -> str:
     優先讀 `MLX_ASR_PYTHON` 環境變數，否則用預設路徑；
     路徑不存在時拋 TranscribeError，訊息含 `MLX_ASR_PYTHON`。
     """
-    py = os.environ.get("MLX_ASR_PYTHON", _MLX_ASR_PYTHON_DEFAULT)
+    py = os.environ.get("MLX_ASR_PYTHON") or _mlx_asr_python_default()
     if not os.path.exists(py):
         raise TranscribeError(f"MLX_ASR_PYTHON 路徑不存在：{py}")
     return py

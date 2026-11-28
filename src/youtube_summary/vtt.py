@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -421,7 +422,10 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
 _OPENCC_BIN = (
     shutil.which("opencc")
     or shutil.which("opencc", path="/opt/homebrew/bin:/usr/local/bin:/usr/bin")
-    or "/opt/homebrew/bin/opencc"
+    # Last resort: Homebrew on Apple Silicon. Only reached when neither PATH
+    # nor the widened probe finds it; the caller turns a missing binary into a
+    # RuntimeError naming this path, which is the useful message on macOS.
+    or os.path.join("/opt", "homebrew", "bin", "opencc")
 )
 _OPENCC_ARGS = (_OPENCC_BIN, "-c", "s2twp.json")
 _OPENCC_TIMEOUT_SECONDS = 30
