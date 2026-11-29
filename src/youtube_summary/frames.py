@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Callable
 
 from . import llm
-from .errors import FrameError
+from .errors import FrameError, LLMError
 
 
 VISUAL_CUES = [
@@ -363,7 +363,9 @@ def _default_vision_call(image: Path) -> str:
             f"視覺模型 {vision_model()} 逾時（{llm.DEFAULT_TIMEOUT}s）。"
             f"修法：提高 timeout，或換小一點的視覺模型。"
         ) from e
-    except json.JSONDecodeError as e:
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        # 非 UTF-8 位元組在 .decode() 會拋 UnicodeDecodeError，
+        # 不是 JSON 錯誤但同樣是「回應格式不對」。
         raise FrameError(
             f"視覺模型 {vision_model()} 的回應不是合法 JSON：{e}。"
             f"修法：確認 LM Studio 回傳的是 chat completion 格式。"
@@ -376,15 +378,172 @@ def _default_vision_call(image: Path) -> str:
             f"修法：確認 LM Studio 穩定在跑。"
         ) from e
 
-    choices = data.get("choices", [])
-    if not choices:
+    # 契約：這個函式只拋 FrameError。回應結構不對時不能讓
+    # TypeError / AttributeError 穿出——呼叫端的逐張降級靠這個假設。
+    if not isinstance(data, dict):
+        raise FrameError(
+            f"視覺模型 {vision_model()} 的回應不是物件"
+            f"（{type(data).__name__}）。"
+            f"修法：確認是 OpenAI 相容端點。"
+        )
+
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
         raise FrameError("視覺模型回應無 choices 欄位")
 
-    content = (choices[0].get("message", {}).get("content") or "").strip()
+    first = choices[0]
+    if not isinstance(first, dict):
+        raise FrameError(
+            f"視覺模型 {vision_model()} 的 choices[0] 不是物件"
+            f"（{type(first).__name__}）。修法：確認端點格式。"
+        )
+
+    message = first.get("message")
+    if not isinstance(message, dict):
+        raise FrameError(
+            f"視覺模型 {vision_model()} 的 message 不是物件"
+            f"（{type(message).__name__}）。修法：確認端點格式。"
+        )
+
+    raw_content = message.get("content")
+    if raw_content is not None and not isinstance(raw_content, str):
+        raise FrameError(
+            f"視覺模型 {vision_model()} 的 content 不是字串"
+            f"（{type(raw_content).__name__}）。修法：確認端點格式。"
+        )
+
+    content = (raw_content or "").strip()
     if not content:
         raise FrameError("視覺模型回傳空描述")
 
     return content
+
+
+def verify_vision_env(probe: Callable[[], str] | None = None) -> None:
+    """確認視覺模型可用。不可用就拋 FrameError。
+
+    兩項檢查：
+    1. GET {base}/v1/models，確認 vision_model() 回傳的 id 在清單裡
+    2. 造一張 320x180 純色 JPEG，實際呼叫一次，要求非空回覆
+
+    probe 參數是測試注入用；正式路徑傳 None，走真的 _default_vision_call。
+    """
+    # vision 必須在 try 之前賦值：except 的訊息裡用到它。
+    # 在 try 內才賦值的話，連線錯誤會變成 UnboundLocalError。
+    vision = vision_model()
+
+    url = llm.base_url().rstrip("/") + "/v1/models"
+
+    # 安全守衛：與 _default_vision_call、llm.chat 一致。
+    # 少了這個，非本地端點會在守衛觸發前先收到 GET 請求（資訊洩漏）。
+    # USER.md 的要求：合規性必須是程式斷言，不是文件規則。
+    try:
+        llm.assert_local(url)
+    except LLMError as e:
+        raise FrameError(
+            f"視覺模型 {vision} 的端點不是本地：{e}。"
+            f"修法：把 YT_LLM_BASE_URL 指向本地端點（loopback 或 RFC1918）。"
+        ) from e
+
+    req = urllib.request.Request(url, headers={"Accept": "application/json"})
+
+    try:
+        with urllib.request.urlopen(req, timeout=llm.DEFAULT_TIMEOUT) as resp:
+            models = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise FrameError(
+            f"查詢視覺模型清單失敗 HTTP {e.code}（要驗的模型：{vision}）。"
+            f"修法：確認 LM Studio 在跑。"
+        ) from e
+    except urllib.error.URLError as e:
+        raise FrameError(
+            f"無法連線視覺模型 {vision}（{llm.base_url()}）：{e.reason}。"
+            f"修法：確認 LM Studio 在跑、模型已載入。"
+        ) from e
+    except TimeoutError as e:
+        raise FrameError(
+            f"查詢視覺模型清單逾時（{llm.DEFAULT_TIMEOUT}s，要驗的模型：{vision}）。"
+            f"修法：檢查網路或提高 timeout。"
+        ) from e
+    except (json.JSONDecodeError, UnicodeDecodeError) as e:
+        # 非 UTF-8 位元組會在 .decode() 拋 UnicodeDecodeError，
+        # 那不是 JSON 錯誤但同樣是「端點回應格式不對」。
+        raise FrameError(
+            f"/v1/models 回應不是合法 JSON（要驗的模型：{vision}）：{e}。"
+            f"修法：確認是 OpenAI 相容端點（應回 {{'data': [...]}}）。"
+        ) from e
+    except (OSError, http.client.HTTPException) as e:
+        # 必須放最後：URLError 與 TimeoutError 都是 OSError 的子類別。
+        raise FrameError(
+            f"查詢視覺模型清單時連線中斷（{type(e).__name__}，"
+            f"要驗的模型：{vision}）：{e}。修法：確認 LM Studio 穩定在跑。"
+        ) from e
+
+    # /v1/models 回傳合法但不是物件（例如 list）時，.get 會 AttributeError。
+    # 那不是「模型不可用」，而是端點不是 OpenAI 相容格式——要包成 FrameError。
+    if not isinstance(models, dict):
+        raise FrameError(
+            f"/v1/models 回應不是物件（{type(models).__name__}），"
+            f"要驗的模型：{vision}。"
+            f"修法：確認是 OpenAI 相容端點（應回 {{'data': [...]}}）。"
+        )
+    data = models.get("data")
+    if not isinstance(data, list):
+        raise FrameError(
+            f"/v1/models 的 data 欄位不是清單（{type(data).__name__}），"
+            f"要驗的模型：{vision}。"
+            f"修法：確認是 OpenAI 相容端點。"
+        )
+    # 只留字串 id：非字串（int/None）會讓 ', '.join() 拋 TypeError。
+    model_ids = [
+        m["id"] for m in data
+        if isinstance(m, dict) and isinstance(m.get("id"), str)
+    ]
+    if vision not in model_ids:
+        raise FrameError(
+            f"視覺模型不可用：{vision} 不在 /v1/models。\n"
+            f"目前載入的模型：{', '.join(model_ids) if model_ids else '(空)'}\n"
+            f"{vision} 來自 OpenClaw 的 agents.defaults.imageModel。\n"
+            f"修法：載入該模型，或設定環境變數 YT_VISION_MODEL 指向已載入的模型。"
+        )
+
+    def _probe_message() -> str:
+        """探測失敗的統一訊息。真呼叫與注入的 probe 兩條分支共用。"""
+        return (
+            f"視覺模型 {vision} 無法描述圖片：回覆為空。\n"
+            f"可能是 token 預算不足（目前 YT_VISION_MAX_TOKENS="
+            f"{vision_max_tokens()}）。\n"
+            f"修法：提高 YT_VISION_MAX_TOKENS，或確認該模型支援圖片輸入。\n"
+            f"（模型來自 OpenClaw 的 agents.defaults.imageModel；"
+            f"可用 YT_VISION_MODEL 覆寫）"
+        )
+
+    if probe is None:
+        import io
+        import tempfile
+
+        from PIL import Image
+
+        img = Image.new("RGB", (320, 180), color=(128, 128, 128))
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=85)
+
+        with tempfile.TemporaryDirectory() as td:
+            probe_path = Path(td) / "_vision_probe.jpg"
+            probe_path.write_bytes(buf.getvalue())
+            try:
+                _default_vision_call(probe_path)
+            except FrameError as e:
+                # 只改寫「回傳空描述」。其餘（HTTPError、URLError、逾時、
+                # JSON 錯誤）必須原樣上拋——01 已把它們包成含具體原因的
+                # FrameError，一律改寫成「token 預算不足」會把真正原因蓋掉。
+                if "回傳空描述" not in str(e):
+                    raise
+                raise FrameError(_probe_message()) from e
+    else:
+        result = probe()
+        if not result or not result.strip():
+            raise FrameError(_probe_message())
 
 
 def describe_frame(image: Path, llm_call: Callable[[Path], str] | None = None) -> str:

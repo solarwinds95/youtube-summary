@@ -73,6 +73,26 @@ def parse_formats(raw: str) -> list[str]:
 
 
 
+def should_check_vision(opts, missing: list[str]) -> bool:
+    """要不要做視覺流程（驗環境 + 抽幀 + 描述）。
+
+    唯一判準，由 main() 算一次往下傳。missing 是必傳參數，沒有 fallback。
+
+    ⚠️ 接線在工單 05：本函式目前（工單 02 完成時）**還沒有 production
+    呼叫者**，只有測試會呼叫。main() 接上它之後才有實際作用。
+
+    為什麼不給預設值：上一版讓 missing=None 時退回看請求格式，
+    於是 main（看 missing）與 run_pipeline（看請求格式）會給出不同答案。
+    實例：--format md,pdf 且 pdf 已存在、md 缺時，
+    main 判 False 不驗環境，run_pipeline 判 True 卻去抽幀並覆寫既有 pdf。
+
+    拒絕 fallback 是刻意的：兩個地方算同一件事，就一定會分岔。
+    """
+    if opts.get("no_frames"):
+        return False
+    return "pdf" in missing or "html" in missing
+
+
 def _check_disk_space(path: Path, required_mb: int = _REQUIRED_MB) -> None:
     """磁碟空間不足時抛 CLIError。
 
