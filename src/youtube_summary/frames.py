@@ -5,14 +5,19 @@ from __future__ import annotations
 import math
 
 import base64
+import functools
+import http.client
 import json
+import os
 import subprocess
+import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Callable
 
 from . import llm
+from .errors import FrameError
 
 
 VISUAL_CUES = [
@@ -24,13 +29,75 @@ VISUAL_CUES = [
 # 高度可能超限，因此獨立設一個上限，不讓寬度比例決定高度。
 MAX_FRAME_HEIGHT = 1998
 
-from .errors import FrameError
+DEFAULT_VISION_MAX_TOKENS = 4000   # 實測思考用 350-1900，2000 太貼邊
+DEFAULT_FRAMES_PER_CHAPTER = 3
+
+
+def vision_max_tokens() -> int:
+    return int(os.environ.get("YT_VISION_MAX_TOKENS", DEFAULT_VISION_MAX_TOKENS))
+
+
+def frames_per_chapter() -> int:
+    """每次呼叫都讀環境變數（不是 module load 時），測試才能 monkeypatch。"""
+    return int(os.environ.get("YT_VISION_FRAMES_PER_CHAPTER", DEFAULT_FRAMES_PER_CHAPTER))
+
+
 # ── 取樣策略 ──────────────────────────────────────────────────────
 
 def _has_visual_cue(text: str) -> bool:
     """偵測文字是否包含指涉畫面的關鍵詞。"""
     text_lower = text.lower()
     return any(cue.lower() in text_lower for cue in VISUAL_CUES)
+
+
+@functools.lru_cache(maxsize=1)
+def vision_model() -> str:
+    """視覺模型名稱。
+
+    優先序：
+    1. 環境變數 YT_VISION_MODEL（手動指定，測試用）
+    2. OpenClaw 的 agents.defaults.imageModel（自動跟隨）
+
+    不寫死模型名：今天的視覺模型是 gemma-4-26b，明天的可能是別的。
+    換模型只要改 OpenClaw 設定，不用改程式。
+
+    lru_cache：_default_vision_call 每張圖都呼叫這裡，
+    不快取的話 30 章 × 3 張 = 90 次 subprocess（每次實測 1.55 秒）。
+    """
+    env = os.environ.get("YT_VISION_MODEL")
+    if env:
+        return env
+    return _openclaw_image_model()
+
+
+def _openclaw_image_model() -> str:
+    """從 OpenClaw config 讀 imageModel，去掉 provider 前綴。
+
+    實測：`openclaw config get agents.defaults.imageModel` 回
+    "ultra-local/gemma-4-26b-a4b-it-qat"，而 /v1/models 要裸 id
+    "gemma-4-26b-a4b-it-qat"。所以 rsplit("/", 1)[-1]。
+    """
+    try:
+        out = subprocess.run(
+            ["openclaw", "config", "get", "agents.defaults.imageModel"],
+            capture_output=True, text=True, timeout=10,
+        )
+    except FileNotFoundError as e:
+        raise FrameError(
+            "找不到 openclaw CLI。"
+            "修法：設定環境變數 YT_VISION_MODEL 直接指定模型名。"
+        ) from e
+    except subprocess.TimeoutExpired as e:
+        raise FrameError(
+            "讀取 OpenClaw imageModel 逾時（10s）。"
+            "修法：設定環境變數 YT_VISION_MODEL。"
+        ) from e
+    if out.returncode != 0 or not out.stdout.strip():
+        raise FrameError(
+            "無法讀取 OpenClaw 的 imageModel。"
+            "修法：設定環境變數 YT_VISION_MODEL，或確認 openclaw CLI 可用。"
+        )
+    return out.stdout.strip().strip('"').rsplit("/", 1)[-1]
 
 
 def _dense_timestamps(chapter: dict, step: float = 30.0, max_n: int = 5) -> list[float]:
@@ -258,7 +325,7 @@ def _default_vision_call(image: Path) -> str:
         b64 = base64.b64encode(f.read()).decode("utf-8")
 
     payload = {
-        "model": llm.model(),
+        "model": vision_model(),
         "messages": [{
             "role": "user",
             "content": [
@@ -266,7 +333,7 @@ def _default_vision_call(image: Path) -> str:
                 {"type": "image_url", "image_url": {"url": f"data:image/jpeg;base64,{b64}"}},
             ],
         }],
-        "max_tokens": 500,
+        "max_tokens": vision_max_tokens(),
         "temperature": 0.3,
     }
 
@@ -276,8 +343,37 @@ def _default_vision_call(image: Path) -> str:
         headers={"Content-Type": "application/json"},
     )
 
-    with urllib.request.urlopen(req, timeout=60) as resp:
-        data = json.loads(resp.read().decode("utf-8"))
+    try:
+        with urllib.request.urlopen(req, timeout=llm.DEFAULT_TIMEOUT) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as e:
+        raise FrameError(
+            f"視覺模型 {vision_model()} 回應 HTTP {e.code}。"
+            f"修法：確認該模型可接受圖片輸入。"
+        ) from e
+    except urllib.error.URLError as e:
+        raise FrameError(
+            f"無法連線視覺模型 {vision_model()}（{llm.base_url()}）：{e.reason}。"
+            f"修法：確認 LM Studio 在跑、模型已載入。"
+        ) from e
+    except TimeoutError as e:
+        raise FrameError(
+            f"視覺模型 {vision_model()} 逾時（{llm.DEFAULT_TIMEOUT}s）。"
+            f"修法：提高 timeout，或換小一點的視覺模型。"
+        ) from e
+    except json.JSONDecodeError as e:
+        raise FrameError(
+            f"視覺模型 {vision_model()} 的回應不是合法 JSON：{e}。"
+            f"修法：確認 LM Studio 回傳的是 chat completion 格式。"
+        ) from e
+    except (OSError, http.client.HTTPException) as e:
+        # ⚠️ 必須放最後。URLError 與 TimeoutError 都是 OSError 的子類別
+        #（實測 issubclass(URLError, OSError)=True），排在前面會讓它們變死碼。
+        # 這裡只接 RemoteDisconnected / ConnectionResetError 這類連線中斷。
+        raise FrameError(
+            f"視覺模型 {vision_model()} 連線中斷（{type(e).__name__}）：{e}。"
+            f"修法：確認 LM Studio 穩定在跑。"
+        ) from e
 
     choices = data.get("choices", [])
     if not choices:
