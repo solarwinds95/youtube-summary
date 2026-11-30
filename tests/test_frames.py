@@ -194,6 +194,30 @@ def test_extract_frames_produces_jpg(test_video, tmp_path):
 
 # ── describe_frame ─────────────────────────────────────────────
 
+def test_extract_frames_hung_ffmpeg_returns_none(tmp_path, monkeypatch):
+    """守 frames.py 的 ffmpeg timeout（安全-2）：卡住的那張回 None，不掛住 executor。
+
+    真實的 subprocess.run 在 timeout 到期後會殺掉子行程並丟 TimeoutExpired；
+    這裡用同一個例外模擬「ffmpeg 卡住」，不真的等 60 秒。
+    若 subprocess.run 沒帶 timeout，假函式會拋 AssertionError（而不是掛住）。
+    突變「拿掉 timeout=60」時本測試必須紅。
+    """
+    seen_timeouts = []
+
+    def hung_ffmpeg(cmd, capture_output=False, timeout=None, **kwargs):
+        seen_timeouts.append(timeout)
+        if timeout is None:
+            raise AssertionError("ffmpeg 沒有 timeout，卡住時會永遠掛住")
+        raise subprocess.TimeoutExpired(cmd, timeout)
+
+    monkeypatch.setattr(subprocess, "run", hung_ffmpeg)
+
+    frames = extract_frames(tmp_path / "video.mp4", [1.0, 2.0], tmp_path / "out")
+
+    assert frames == [None, None], f"卡住的張要回 None 並保留位置，實際 {frames}"
+    assert seen_timeouts == [60, 60], f"每張 ffmpeg 都要帶 timeout=60，實際 {seen_timeouts}"
+
+
 def test_describe_frame_with_mock(tmp_path):
     """注入假 llm_call，不發網路請求。"""
     image_path = tmp_path / "test.jpg"

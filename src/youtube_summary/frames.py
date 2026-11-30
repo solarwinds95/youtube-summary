@@ -307,7 +307,10 @@ def extract_frames(video: Path, timestamps: list[float],
             ),
             str(out_path), "-y",
         ]
-        result = subprocess.run(cmd, capture_output=True)
+        try:
+            result = subprocess.run(cmd, capture_output=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            return None      # 單張失敗不影響其他張
         if result.returncode != 0 or not out_path.exists():
             return None
         return out_path
