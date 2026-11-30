@@ -16,7 +16,7 @@
 set -e
 cd "$(git rev-parse --show-toplevel)"
 python3 - <<'PY'
-import ast, pathlib, re, sys
+import ast, pathlib, re, subprocess, sys
 
 MACOS_ONLY = {"say", "open", "pbcopy", "pbpaste", "osascript", "mdfind"}
 SKIP_MARKS = {"local_env", "integration"}
@@ -114,15 +114,82 @@ for py in sorted(pathlib.Path("src").rglob("*.py")):
         )
 
 
-# ── the CI command must actually select the markers out ──────────────────
+# ── 選擇器判決：驗「目的」，不是「字串」────────────────────────────
+#
+# 目的：CI 跑 pytest 時，帶 local_env 或 integration 標記的測試，
+#       一個都不該被收進來。收進來就代表它們會在 runner 上執行。
+#
+# 錯誤做法（2026-11-30 盲審抓到的三個漏洞）：
+#   1. 比對選擇器字串含不含 "local_env" / "integration"
+#      -> `-m "local_env or integration"` 含這兩個字，卻把 12 個全收進來
+#   2. 看 stdout 有沒有 "deselected"
+#      -> `-m "not local_env or not integration"` 收 717 個、0 deselected，
+#         只是巧合被「沒有排除任何測試」擋住
+#
+# 正確做法：把候選選擇器與「marked 測試」取交集，結果必須是 0 筆。
+venv_py = pathlib.Path(".venv/bin/python")
 wf = pathlib.Path(".github/workflows/ci.yml")
-if wf.exists():
+
+if not venv_py.exists():
+    problems.append(
+        "  找不到 .venv/bin/python，無法驗證 marker 選擇器"
+        "  -- 這道檢查需要專案的 venv（本機 hook 用；CI 不跑這支腳本）"
+    )
+elif not wf.exists():
+    problems.append("  找不到 .github/workflows/ci.yml")
+else:
+    # 取 ci.yml 裡所有 pytest 的 -m 表達式，不是只取第一個。
+    selectors: list[str] = []
     for line in wf.read_text().splitlines():
-        if "pytest" in line and "run:" in line:
-            if "not integration" not in line:
+        if "pytest" not in line:
+            continue
+        m = re.search(r'-m\s+"([^"]+)"', line)
+        if m:
+            selectors.append(m.group(1))
+
+    if not selectors:
+        problems.append(
+            "  .github/workflows/ci.yml 的 pytest 沒有 -m 選擇器"
+            "  -- local_env / integration 測試會在 runner 上執行"
+        )
+    else:
+        for selector in selectors:
+            # 交集為 0 才算通過。這是唯一能同時抓到
+            # 「漏掉某個 marker」與「選擇器寫反」的檢查。
+            combined = f"(local_env or integration) and ({selector})"
+            r = subprocess.run(
+                [str(venv_py), "-m", "pytest", "--collect-only", "-q",
+                 "-m", combined],
+                capture_output=True, text=True, timeout=180,
+            )
+
+            text = (r.stdout or "") + "\n" + (r.stderr or "")
+
+            # rc=5 是 pytest 的「沒有收集到任何測試」，正是我們要的結果。
+            # 其他非零 rc 代表選擇器本身壞掉（語法錯、未註冊的 marker）。
+            if r.returncode not in (0, 5):
+                err_lines = [
+                    l for l in text.splitlines()
+                    if "ERROR" in l or "Unknown marker" in l
+                ][:3]
+                if not err_lines:
+                    err_lines = text.splitlines()[-3:]
                 problems.append(
-                    f"  .github/workflows/ci.yml  runs `{line.strip()}` "
-                    f"without excluding integration tests"
+                    f"  選擇器 -m \"{selector}\" 無法執行（rc={r.returncode}）：\n"
+                    + "\n".join(f"    {l.strip()}" for l in err_lines)
+                )
+                continue
+
+            leaked = [
+                l.strip() for l in (r.stdout or "").splitlines()
+                if l.strip().startswith("tests/")
+            ]
+            if leaked:
+                shown = "\n".join(f"      {l}" for l in leaked[:5])
+                more = f"\n      …另有 {len(leaked) - 5} 筆" if len(leaked) > 5 else ""
+                problems.append(
+                    f"  選擇器 -m \"{selector}\" 會把 {len(leaked)} 個 marked 測試"
+                    f"收進 CI：\n{shown}{more}"
                 )
 
 
@@ -130,8 +197,11 @@ if problems:
     print("CI WILL FAIL on these:")
     print("\n".join(problems))
     print("")
-    print("Either mark the test, install the program, or add the path to")
-    print("PATH_OK_LINES in this script with a one-line reason.")
+    print("怎麼修，看上面的訊息類型：")
+    print("  - 'reaches <program>'         → 標 local_env，或裝那個程式")
+    print("  - 'hardcodes <path>'          → 改成推導，或加進 PATH_OK_LINES 並寫理由")
+    print("  - '選擇器 -m ... 會把 N 個'    → 改 ci.yml 的 -m 表達式，讓 marked 測試不被收進來")
+    print("  - '選擇器 ... 無法執行'        → 看它印的 ERROR 行；可能是 marker 沒註冊")
     sys.exit(1)
 
 print("preflight: clean")
