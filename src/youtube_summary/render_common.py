@@ -99,9 +99,10 @@ def frame_src(frame: Path | str, root: Path | str | None = None) -> str:
     #   相對 outdir      -> frames/vid1/ch000/x.jpg  （對）
     if root is not None:
         rel = None
-        # 先試 resolve 過的（處理 symlink）；失敗就退回未解析的比對。
-        # 兩者都失敗才算真的不在 root 底下。
-        for cand, root_c in ((p.resolve(), Path(root).resolve()), (p, Path(root))):
+        # 未解析（lexical）比對優先：這樣 symlink 指向 outdir 內另一目錄時，
+        # 仍能得到 frames/<vid>/x.jpg，不會把 video_id 那層吃掉。
+        # resolve 當後備，處理「路徑含 ../ 或 symlink 指向 root 外」的情況。
+        for cand, root_c in ((p, Path(root)), (p.resolve(), Path(root).resolve())):
             try:
                 rel = cand.relative_to(root_c)
                 break

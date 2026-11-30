@@ -7,6 +7,8 @@
 
 from pathlib import Path
 
+import pytest
+
 
 def test_frame_src_with_video_id_and_chapter():
     """完整路徑：frames/<video_id>/chNNN/<檔名>。
@@ -152,8 +154,9 @@ def test_html_takes_first_frame_per_chapter(tmp_path):
     out = render_html(summary, meta, frames=[[f1, f2]], outdir=tmp_path)
     text = out.read_text(encoding="utf-8")
 
-    assert "frames/vid1/ch000/a.jpg" in text, "應該用第一章的第一張"
-    assert "frames/vid1/ch000/b.jpg" not in text, "第二張不該出現"
+    # 精確比對 src 屬性，不用子字串：子字串會被 "x/frames/vid1/..." 這種前綴騙過
+    assert 'src="frames/vid1/ch000/a.jpg"' in text, "應該用第一章的第一張"
+    assert 'src="frames/vid1/ch000/b.jpg"' not in text, "第二張不該出現"
     assert text.count("<img") == 1, f"且只該 1 張，實際 {text.count('<img')}"
 
 
@@ -212,7 +215,7 @@ def test_html_uses_root_for_frame_src(tmp_path):
     out = render_html(summary, meta, frames=[[f1]], outdir=outdir)
     text = out.read_text(encoding="utf-8")
 
-    assert "frames/vid1/ch000/a.jpg" in text, "祖先 frames 被吃掉了"
+    assert 'src="frames/vid1/ch000/a.jpg"' in text, "祖先 frames 被吃掉了"
     assert "ancestor" not in text, "相對路徑不該含 outdir 的上層"
 
 
@@ -388,14 +391,30 @@ def test_pdf_embeds_one_image_per_chapter(tmp_path):
     assert b"PosixPath" not in raw, "PDF 裡出現 list repr，src 被寫成 [PosixPath(...)]"
 
     # 2) 用 pdfimages 數真實嵌入了幾張圖（封面 + 2 章 = 3）
+    import shutil as _shutil
     import subprocess
+
+    if _shutil.which("pdfimages") is None:
+        pytest.skip("pdfimages 不在 PATH（poppler-utils），CI 有裝")
+
     r = subprocess.run(["pdfimages", "-list", str(out)], capture_output=True, text=True)
-    if r.returncode == 0:
-        lines = [l for l in r.stdout.splitlines() if l.strip() and not l.startswith("page")]
-        assert len(lines) >= 3, f"應至少 3 張圖（封面+2章），實際 {len(lines)}：{r.stdout}"
-    else:
-        # pdfimages 不在就退回檔案大小檢查（較弱但至少不是恆真）
-        assert out.stat().st_size > 5000, "PDF 太小，圖可能沒嵌入"
+    assert r.returncode == 0, f"pdfimages 失敗：{r.stderr[:200]}"
+
+    # 只算資料列：跳過標題列與 --- 分隔線。
+    # 這裡漏掉分隔線就會 off-by-one，少一張圖的突變會存活（2026-11-30 審查指出）。
+    rows = []
+    for line in r.stdout.splitlines():
+        if not line.strip():
+            continue
+        if line.startswith("page"):
+            continue
+        if set(line.strip()) <= {"-"}:
+            continue
+        rows.append(line)
+
+    assert len(rows) == 3, (
+        f"應 3 張圖（封面 + 2 章），實際 {len(rows)}：\n{r.stdout}"
+    )
 
 
 def test_run_frames_stage_overwrites_existing_md(monkeypatch, tmp_path):
@@ -453,3 +472,21 @@ def test_frame_src_symlinked_frames_under_frames_ancestor(tmp_path):
     got = frame_src(anc_out / "frames" / "vid1" / "x.jpg", anc_out)
     assert got == "frames/vid1/x.jpg", f"實際 {got}"
     assert "anc" not in got, f"抓到祖先的 frames 了：{got}"
+
+
+def test_frame_src_symlink_inside_outdir_keeps_video_id(tmp_path):
+    """outdir/frames 是指向 outdir 內另一目錄的 symlink，不能吃掉 video_id。
+
+    lexical 比對優先就正確；若先 resolve，會得到 frames/x.jpg（少一層）。
+    這是 C6 修法（resolve 優先）引入的邊界 bug，此測試守住。
+    """
+    from youtube_summary.render_common import frame_src
+
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "realframes" / "vid1").mkdir(parents=True)
+    (out / "frames").symlink_to(out / "realframes")
+
+    p = out / "frames" / "vid1" / "x.jpg"
+    got = frame_src(p, out)
+    assert got == "frames/vid1/x.jpg", f"實際 {got}（video_id 層被吃掉）"
