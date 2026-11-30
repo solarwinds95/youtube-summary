@@ -110,15 +110,15 @@ def test_pick_source_has_automatic_captions_en(tmp_path) -> None:
     assert result["kind"] == "auto"
 
 
-def test_pick_source_description_longer_than_200(tmp_path) -> None:
-    """只有 description > 200 字元 → kind == 'description'."""
+def test_pick_source_ignores_description():
+    """說明欄再長也不當文字來源——應回 whisper。"""
     meta = {
         "subtitles": {},
         "automatic_captions": {},
-        "description": "A" * 250,
+        "description": "這是一段很長的說明欄。" * 50,   # 遠超 200 字元
     }
-    result = pick_source(meta)
-    assert result["kind"] == "description"
+    src = pick_source(meta)
+    assert src["kind"] == "whisper", f"應回 whisper，得 {src}"
 
 
 def test_pick_source_empty_meta_is_whisper(tmp_path) -> None:

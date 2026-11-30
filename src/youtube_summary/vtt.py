@@ -329,17 +329,18 @@ def _looks_like_lang(value: str) -> bool:
 def pick_source(meta: dict, prefer: str = "auto") -> dict:
     """Select the best video source kind from available metadata.
 
-    Priority order (实测依據):
-    1. subtitles 有目標語言 → manual
-    2. automatic_captions 有 → auto
-    3. description 長度 > 200 → description
-    4. 全無 → whisper
+    Priority order:
+    1. subtitles 有目標語言 → manual（作者上傳的字幕）
+    2. automatic_captions 有 → auto（YouTube 自動產生）
+    3. 全無 → whisper（下載音訊轉錄）
+
+    說明欄（description）**不是**文字來源：作者寫的簡介資訊量不足，且時間軸是假的，
+    不是影片的逐字內容。
 
     語言偏好：中文片 zh-TW > zh-Hant > zh；英文片 en。
     """
     subtitles = meta.get("subtitles")
     auto_captions = meta.get("automatic_captions")
-    description = meta.get("description", "")
 
     subtitle_langs: set[str] = set()
     if subtitles:
@@ -401,11 +402,7 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
                     "reason": f"automatic_captions has language {lang}",
                 }
 
-    # Priority 3: description longer than 200 chars → description
-    if isinstance(description, str) and len(description) > 200:
-        return {"kind": "description", "lang": "", "reason": "description > 200 chars"}
-
-    # Priority 4: nothing → whisper
+    # Fallback: nothing → whisper
     return {"kind": "whisper", "lang": "", "reason": "no suitable source"}
 
 

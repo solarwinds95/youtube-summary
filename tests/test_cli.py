@@ -556,21 +556,20 @@ def test_acquire_transcript_auto_passes_auto_true(monkeypatch, tmp_path):
     cli.acquire_transcript({"kind": "auto"}, "url", "zh-TW", tmp_path, False)
     assert seen["auto"] is True
 
-def test_acquire_transcript_description_five_second_grid(monkeypatch, tmp_path):
-    """description 分支：每句 5 秒，起點遞增。"""
-    source = {"kind": "description", "description": "第一句。第二句！第三句？"}
-    transcript, provenance = cli.acquire_transcript(source, "url", "zh-TW", tmp_path, False)
-    assert provenance == "description"
-    assert len(transcript) == 3
-    assert transcript[0] == {"start": 0, "end": 5, "text": "第一句"}
-    assert transcript[1] == {"start": 5, "end": 10, "text": "第二句"}
-    assert transcript[2] == {"start": 10, "end": 15, "text": "第三句"}
 
-def test_acquire_transcript_empty_description_raises(monkeypatch, tmp_path):
-    """空說明欄 → CLIError。"""
-    source = {"kind": "description", "description": "   "}
-    with pytest.raises(cli.CLIError):
-        cli.acquire_transcript(source, "url", "zh-TW", tmp_path, False)
+def test_acquire_transcript_rejects_description_kind():
+    """說明欄不是文字來源：kind="description" 必須拋 CLIError。
+
+    守：說明欄當文字來源的迴歸（2026-11-30 移除）。
+    突變：把 pick_source 的 description 順位加回來，或讓 acquire_transcript
+    重新接受 kind="description"，此測試必須紅。
+    理由：說明欄沒有真實時間軸，會讓後面的章節切出空白 text
+    （bRzeYBijet8：說明欄 346 字元切出 19 句、假時間軸 95 秒，影片實際 696 秒）。
+    """
+    with pytest.raises(cli.CLIError, match="不支援的字幕來源"):
+        cli.acquire_transcript(
+            {"kind": "description", "description": "很長的說明欄。" * 50},
+            "url", "zh-TW", pytest.importorskip("pathlib").Path("/tmp"), False)
 
 def test_record_failure_writes_five_keys(tmp_path):
     """record_failure 寫的 JSON 必須有五個鍵。"""

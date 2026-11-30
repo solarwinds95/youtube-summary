@@ -188,16 +188,7 @@ def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> No
 
 
 def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
-    """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。
-
-    description 分支的切段規則：
-      1. 按句末標點切句：。！？！!?.
-      2. 每句一段，給遞增的假時間軸，每段固定 5 秒：
-         第 1 句 0–5、第 2 句 5–10，……
-      3. 最後一段的 end = 段數 × 5
-      4. 空說明欄 → 拋 CLIError（不可回空 transcript）
-      5. 說明欄沒有真實時間軸，假時間軸是為了讓下游運作
-    """
+    """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。"""
     if whisper:
         audio = fetch_audio(url, Path(workdir))
         transcript = transcribe(audio, Path(workdir))
@@ -209,19 +200,6 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
         text = vtt_path.read_text(encoding="utf-8") if vtt_path else ""
         transcript = parse_vtt(text)
         return transcript, kind
-
-    if kind == "description":
-        description = source.get("description") or ""
-        if not description.strip():
-            raise CLIError("說明欄為空，無法產生逐字稿")
-        sentences = re.split(r"[。！？!?.]", description)
-        sentences = [s.strip() for s in sentences if s.strip()]
-        transcript = []
-        for i, sentence in enumerate(sentences):
-            start = i * 5
-            end = (i + 1) * 5
-            transcript.append({"start": start, "end": end, "text": sentence})
-        return transcript, "description"
 
     if kind == "whisper":
         audio = fetch_audio(url, Path(workdir))
