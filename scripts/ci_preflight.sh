@@ -12,7 +12,7 @@
 #
 # Two scans, both deliberately blunt. A blunt scan that fires on a real problem
 # beats a clever one that stays quiet; the fix for a false positive is a
-# one-line comment in SKIP_PATHS below, not more logic here.
+# one-line comment in PATH_OK_LINES below, not more logic here.
 set -e
 cd "$(git rev-parse --show-toplevel)"
 python3 - <<'PY'
@@ -23,10 +23,22 @@ SKIP_MARKS = {"local_env", "integration"}
 
 # Files whose job is to name machine paths. Adding to this list is a deliberate
 # act; it is not inferred from comments.
-PATH_OK_FILES = {"local_guard.py"}
+PATH_OK_FILES = set()
 
 # Individual paths that must stay, with the reason. Keep this short.
 PATH_OK_LINES = {
+    # local_guard.py: the allowlists ARE path literals -- that is their job.
+    # Rationale for the default lives in cli.py's output_dir assignment
+    # (Deriving it from the allowlist keeps a bare `youtube-summary <url>` from
+    # being rejected when `enforce_local_only` runs later in main()).
+    ("local_guard.py", "/Volumes/Mini_4TB/ai_workspace"),
+    ("local_guard.py", "/opt/homebrew/bin/yt-dlp"),
+    ("local_guard.py", "/opt/homebrew/bin/ffmpeg"),
+    ("local_guard.py", "/opt/homebrew/bin/mlx-whisper-cli"),
+    # /usr/bin/say is the macOS built-in TTS voice (Meijia). It ships with every
+    # macOS install, so this literal is portable -- a deliberate default, not a
+    # leaked machine path.
+    ("local_guard.py", "/usr/bin/say"),
     # vtt.py: opencc lookup chain -- PATH, then install prefixes, then Homebrew.
     ("vtt.py", "/opt/homebrew/bin:/usr/local/bin:/usr/bin"),
     ("vtt.py", "/opt"),
@@ -95,7 +107,13 @@ for path in sorted(pathlib.Path("tests").glob("*.py")):
 
 
 # ── scan 2: absolute paths in src/ ───────────────────────────────────────
-ABS = re.compile(r'"(/(?:opt|usr/local|Users|home|Volumes|private)[^"]*)"')
+# 覆蓋所有會被寫死的系統路徑前綴，並同時接受單引號與雙引號。
+# 2026-11-30：原本只有 opt|usr/local|Users|home|Volumes|private 且只認雙引號，
+# 導致 /usr/bin/NEW 與 '單引號' 都漏網（盲審 M6、M7 實證）。
+ABS = re.compile(
+    r"[/\\]?['\"](/(?:opt|usr/local|usr/bin|usr/sbin|bin|sbin|System|Library|"
+    r"Applications|Users|home|Volumes|private|var|etc)/[^'\"\s]*)[\"']"
+)
 
 for py in sorted(pathlib.Path("src").rglob("*.py")):
     if py.name in PATH_OK_FILES:
@@ -103,15 +121,13 @@ for py in sorted(pathlib.Path("src").rglob("*.py")):
     for i, line in enumerate(py.read_text().splitlines(), 1):
         if line.strip().startswith("#"):
             continue
-        m = ABS.search(line)
-        if not m:
-            continue
-        if (py.name, m.group(1)) in PATH_OK_LINES:
-            continue
-        problems.append(
-            f"  src/{py.name}:{i}  hardcodes {m.group(1)}"
-            f"  -- derive it, or add it to PATH_OK_LINES with a reason"
-        )
+        for m in ABS.finditer(line):
+            if (py.name, m.group(1)) in PATH_OK_LINES:
+                continue
+            problems.append(
+                f"  src/{py.name}:{i}  hardcodes {m.group(1)}"
+                f"  -- derive it, or add it to PATH_OK_LINES with a reason"
+            )
 
 
 # ── 選擇器判決：驗「目的」，不是「字串」────────────────────────────
@@ -127,13 +143,64 @@ for py in sorted(pathlib.Path("src").rglob("*.py")):
 #         只是巧合被「沒有排除任何測試」擋住
 #
 # 正確做法：把候選選擇器與「marked 測試」取交集，結果必須是 0 筆。
-venv_py = pathlib.Path(".venv/bin/python")
 wf = pathlib.Path(".github/workflows/ci.yml")
 
-if not venv_py.exists():
+
+def _find_pytest_python():
+    """找一個真的能跑這個專案 pytest 的解釋器。
+
+    不只檢查 `import pytest`：本機的系統 python3 有 pytest 但沒有
+    pytest_socket，addopts 的 --disable-socket 會讓它直接 rc=4。
+    所以用一次實際的 --collect-only 當作能力證明。
+    """
+    tried: list[str] = []
+    for cand in (pathlib.Path(".venv/bin/python"), pathlib.Path(sys.executable)):
+        if not cand.exists():
+            tried.append(f"{cand}（不存在）")
+            continue
+        probe = subprocess.run(
+            [str(cand), "-m", "pytest", "--collect-only", "-q",
+             "-k", "__no_such_test__"],
+            capture_output=True, text=True, timeout=120,
+        )
+        # rc=5 是「沒收集到測試」，正符合我們的 -k 條件 -> 解釋器可用
+        if probe.returncode in (0, 5):
+            return cand, ""
+        # 只取「error」第一行會拿到 pytest 的 usage 橫幅，
+        # 真正的原因（例如 unrecognized arguments: --disable-socket）在下一行。
+        # 兩行都取，並優先選帶有具體參數名稱的那行。
+        errs = [
+            l.strip() for l in (probe.stderr or probe.stdout).splitlines()
+            if "error" in l.lower() and l.strip()
+        ]
+        if not errs:
+            # stderr 沒有 "error" 字樣時（例如 "No module named pytest"），
+            # 只寫 rc=N 會把真因吞掉。取最後一行非空輸出。
+            tail_lines = [
+                l.strip() for l in (probe.stderr or probe.stdout).splitlines()
+                if l.strip()
+            ]
+            detail = tail_lines[-1] if tail_lines else f"rc={probe.returncode}"
+        elif len(errs) == 1:
+            detail = errs[0]
+        else:
+            # 第二行通常才是真正的原因
+            reason = next(
+                (e for e in errs[1:] if "unrecognized" in e or "not found" in e),
+                errs[1],
+            )
+            detail = reason
+        tried.append(f"{cand}（{detail[:100]}）")
+    return None, "; ".join(tried)
+
+
+venv_py, why_not = _find_pytest_python()
+
+if venv_py is None:
     problems.append(
-        "  找不到 .venv/bin/python，無法驗證 marker 選擇器"
-        "  -- 這道檢查需要專案的 venv（本機 hook 用；CI 不跑這支腳本）"
+        "  找不到能跑 pytest 的 Python，無法驗證 marker 選擇器\n"
+        f"    試過：{why_not}\n"
+        "    修法：python3 -m venv .venv && .venv/bin/pip install -e '.[test]'"
     )
 elif not wf.exists():
     problems.append("  找不到 .github/workflows/ci.yml")

@@ -415,7 +415,7 @@ def main(argv=None) -> int:
     # Default output: --output, then $YT_OUTPUT_DIR, then the first entry of the
     # guard's own allowlist. Deriving it from the allowlist (rather than from
     # Path.home()) is what keeps a bare `youtube-summary <url>` from being
-    # rejected by enforce_local_only on the very next line -- the guard permits
+    # rejected by enforce_local_only later in main() -- the guard permits
     # writes only inside those roots, so the default has to be one of them.
     from .local_guard import ALLOWED_OUTPUT_DIRS
 
