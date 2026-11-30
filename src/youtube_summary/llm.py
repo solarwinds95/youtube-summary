@@ -7,7 +7,9 @@ import json
 import os
 import socket
 import urllib.request
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
+
+from .errors import LLMError
 
 
 DEFAULT_BASE_URL = "http://192.168.88.3:1234"
@@ -27,61 +29,77 @@ DEFAULT_TIMEOUT = 180
 # stream takes 28s per chapter, which at 40 chapters dominates the run.
 DEFAULT_PAR = 3
 
-_PRIVATE_NETWORKS = (
-    ipaddress.ip_network("10.0.0.0/8"),
-    ipaddress.ip_network("172.16.0.0/12"),
-    ipaddress.ip_network("192.168.0.0/16"),
-    ipaddress.ip_network("127.0.0.0/8"),
-    ipaddress.ip_network("::1/128"),
-    ipaddress.ip_network("fc00::/7"),
-)
+# 模型端點白名單：只比對 host，不比對 port（使用者裁定，2026-11-30）。
+#   127.0.0.1 / ::1 / localhost：本機
+#   192.168.88.3：Ultra 128GB（TB4 直連推論機；LM Studio :1234、bge-m3 :8090）
+# 其餘一律拒絕，包括整段 RFC1918（10/8、172.16/12、192.168/16）與 127/8 的其他位址。
+# 逃生口：環境變數 YT_ALLOWED_LLM_HOSTS（逗號分隔，每項為 host 或 host:port，port 忽略）。
+# 由操作者設定；程式碼不得自行讀取 URL 來擴充白名單。
+DEFAULT_ALLOWED_HOSTS = frozenset({"127.0.0.1", "::1", "localhost", "192.168.88.3"})
 
 
-from .errors import LLMError
+def _normalize_host(host: str) -> str:
+    """把 host 正規化成可比對的形式。
+
+    IP 字面值經 ipaddress 正規化；IPv4-mapped IPv6（::ffff:a.b.c.d）視為 a.b.c.d，
+    不讓另一種寫法繞過白名單。主機名稱轉小寫。
+    """
+    try:
+        addr = ipaddress.ip_address(host)
+    except ValueError:
+        return host.lower()
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        addr = addr.ipv4_mapped
+    return str(addr)
+
+
+def _host_of_env_item(item: str) -> str:
+    """取出 YT_ALLOWED_LLM_HOSTS 一項的 host：去掉 port 與 IPv6 方括號；格式錯誤回傳空字串。"""
+    try:
+        ipaddress.ip_address(item)  # 裸 IP（含未加方括號的 IPv6）整段就是 host
+        return item
+    except ValueError:
+        pass
+    try:
+        return urlsplit("//" + item).hostname or ""
+    except ValueError:
+        return ""
+
+
+def _allowed_hosts() -> frozenset[str]:
+    """目前生效的 host 白名單：預設四個，加上 YT_ALLOWED_LLM_HOSTS 追加的項目。
+
+    回傳值已正規化（見 _normalize_host）。解析不出 host 的項目略過，
+    不會因此放寬任何主機（fail-closed）。
+    """
+    hosts = {_normalize_host(h) for h in DEFAULT_ALLOWED_HOSTS}
+    for item in os.environ.get("YT_ALLOWED_LLM_HOSTS", "").split(","):
+        item = item.strip()
+        if not item:
+            continue
+        host = _host_of_env_item(item)
+        if host:
+            hosts.add(_normalize_host(host))
+    return frozenset(hosts)
+
+
 def assert_local(url: str) -> None:
-    """Validate that url resolves only to local/private network addresses.
+    """確認 url 的 host 在模型端點白名單內（只檢查 host，不檢查 port）。
 
-    Raises LLMError if any resolved host is outside loopback/RFC1918 ranges.
+    只做字面比對，不做 DNS 解析：主機名稱必須字面符合白名單（例如 localhost），
+    所以結果只取決於 URL 與環境變數，不受解析結果影響。白名單見 _allowed_hosts()。
+    不在白名單內一律拋 LLMError（含整段 RFC1918、127/8 其他位址與公開位址）。
     """
     parsed = urlparse(url)
     host = parsed.hostname
-    if host is None:
+    if not host:
         raise LLMError(f"不合規：{url} 無法解析主機")
-
-    # Try IP literal first
-    try:
-        addr = ipaddress.ip_address(host)
-        if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
-            addr = addr.ipv4_mapped
-        if not any(addr in net for net in _PRIVATE_NETWORKS):
-            raise LLMError(
-                f"不合規：{host} 不是本地端點（只允許 loopback 與 RFC1918 私有網段）"
-            )
-        return
-    except ValueError:
-        pass
-
-    # Hostname -> resolve via getaddrinfo
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except OSError as exc:
+    if _normalize_host(host) not in _allowed_hosts():
         raise LLMError(
-            f"不合規：{host} 無法解析（{exc}）"
-        ) from exc
-
-    for family, _, _, _, sockaddr in infos:
-        ip = str(sockaddr[0])
-        # Handle IPv4-mapped IPv6: ::ffff:192.168.x.x
-        if ip.startswith("::ffff:"):
-            ip = ip.split(":")[-1]
-        try:
-            addr = ipaddress.ip_address(ip)
-        except ValueError:
-            continue
-        if not any(addr in net for net in _PRIVATE_NETWORKS):
-            raise LLMError(
-                f"不合規：{host} 不是本地端點（只允許 loopback 與 RFC1918 私有網段）"
-            )
+            f"不合規：{host} 不在模型端點白名單內"
+            "（預設只允許 127.0.0.1、::1、localhost、192.168.88.3；"
+            "可用 YT_ALLOWED_LLM_HOSTS 追加）"
+        )
 
 
 def base_url() -> str:

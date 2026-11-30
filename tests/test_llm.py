@@ -36,8 +36,11 @@ def test_assert_local_ipv4_mapped_loopback():
     assert_local("http://[::ffff:127.0.0.1]:1234/v1/chat/completions")
 
 
-def test_assert_local_ipv4_mapped_private():
-    assert_local("http://[::ffff:192.168.1.5]:1234/v1/chat/completions")
+def test_assert_local_ipv4_mapped_private_rejected():
+    """[::ffff:192.168.1.5] 不在白名單（只有 192.168.88.3）→ 拒絕。
+    規格過期反轉（2026-11-30 裁定）：舊測試要求整段 RFC1918 通過。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://[::ffff:192.168.1.5]:1234/v1/chat/completions")
 
 
 def test_assert_local_ipv4_mapped_public_rejected():
@@ -50,8 +53,11 @@ def test_assert_local_ipv4_mapped_public2_rejected():
         assert_local("http://[::ffff:172.32.0.1]:1234/v1/chat/completions")
 
 
-def test_assert_local_other_private_subnet():
-    assert_local("http://192.168.1.50:1234/v1/chat/completions")
+def test_assert_local_other_private_subnet_rejected():
+    """同網段的 192.168.1.50 → 拒絕：白名單是主機，不是網段。
+    規格過期反轉（2026-11-30 裁定）。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://192.168.1.50:1234/v1/chat/completions")
 
 
 def test_assert_local_hostname_resolves_local(monkeypatch):
@@ -80,6 +86,124 @@ def test_assert_local_public_domain_rejected(monkeypatch):
     monkeypatch.setattr("socket.getaddrinfo", fake_getaddrinfo)
     with pytest.raises(LLMError, match="不合規"):
         assert_local("https://api.openai.com/v1/chat/completions")
+
+
+# ── 模型端點白名單（host 層級，不檢查 port；2026-11-30 使用者裁定）────
+
+@pytest.fixture(autouse=True)
+def _no_extra_llm_hosts_from_shell(monkeypatch):
+    """白名單測試必須與外層 shell 的 YT_ALLOWED_LLM_HOSTS 無關。"""
+    monkeypatch.delenv("YT_ALLOWED_LLM_HOSTS", raising=False)
+
+
+def test_B1_ultra_host_allowed():
+    """B1 192.168.88.3 → 通過。守：白名單漏放模型主機會讓正常連線斷掉。"""
+    assert_local("http://192.168.88.3:1234/v1/chat/completions")
+
+
+def test_B2_loopback_ipv4_allowed():
+    """B2 127.0.0.1 → 通過。"""
+    assert_local("http://127.0.0.1:1234/v1/chat/completions")
+
+
+def test_B3_localhost_allowed():
+    """B3 localhost → 通過（字面比對，不做 DNS）。"""
+    assert_local("http://localhost:1234/v1/chat/completions")
+
+
+def test_B4_10_9_9_9_rejected():
+    """B4 10.9.9.9 → 拒絕。守：拿掉白名單檢查，或改回 _PRIVATE_NETWORKS。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://10.9.9.9:1234/v1/chat/completions")
+
+
+def test_B5_192_168_1_1_rejected():
+    """B5 192.168.1.1 → 拒絕。守：拿掉白名單檢查，或改回 _PRIVATE_NETWORKS。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://192.168.1.1:1234/v1/chat/completions")
+
+
+def test_B6_public_ip_rejected():
+    """B6 8.8.8.8 → 拒絕。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://8.8.8.8/v1/chat/completions")
+
+
+def test_B7_172_16_0_1_rejected():
+    """B7 172.16.0.1 → 拒絕。守：拿掉白名單檢查，或改回 _PRIVATE_NETWORKS。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://172.16.0.1:1234/v1/chat/completions")
+
+
+def test_B8_ipv6_loopback_allowed():
+    """B8 ::1 → 通過。"""
+    assert_local("http://[::1]:1234/v1/chat/completions")
+
+
+def test_B9_env_extra_host_allowed(monkeypatch):
+    """B9 設 YT_ALLOWED_LLM_HOSTS=10.0.0.5 後，10.0.0.5 → 通過。守：逃生口沒有接上。"""
+    monkeypatch.setenv("YT_ALLOWED_LLM_HOSTS", "10.0.0.5")
+    assert_local("http://10.0.0.5:1234/v1/chat/completions")
+
+
+def test_B10_env_unset_extra_host_rejected():
+    """B10 未設環境變數時，10.0.0.5 → 拒絕。守：預設白名單被加寬。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://10.0.0.5:1234/v1/chat/completions")
+
+
+def test_X1_only_127_0_0_1_not_whole_loopback_block():
+    """127.0.0.2 → 拒絕：白名單是 127.0.0.1 這一台，不是整段 127/8。守：改回 ip.is_loopback。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://127.0.0.2:1234/v1/chat/completions")
+
+
+def test_X2_unspecified_address_rejected():
+    """0.0.0.0 → 拒絕。"""
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://0.0.0.0:1234/v1/chat/completions")
+
+
+def test_X3_port_not_checked_for_allowed_host():
+    """192.168.88.3:8090（bge-m3 埠）→ 通過：只檢查 host。守：有人加上 port 檢查。"""
+    assert_local("http://192.168.88.3:8090/v1/embeddings")
+
+
+def test_X4_ipv4_mapped_form_of_allowed_host_allowed():
+    """[::ffff:192.168.88.3] 與 192.168.88.3 是同一台 → 通過。"""
+    assert_local("http://[::ffff:192.168.88.3]:1234/v1/chat/completions")
+
+
+def test_X5_env_entry_with_port_is_host_only(monkeypatch):
+    """YT_ALLOWED_LLM_HOSTS=10.0.0.5:1234 → 10.0.0.5 任何 port 都通過（環境變數中的 port 被忽略）。"""
+    monkeypatch.setenv("YT_ALLOWED_LLM_HOSTS", "10.0.0.5:1234")
+    assert_local("http://10.0.0.5:9999/v1/chat/completions")
+
+
+def test_X6_env_extension_does_not_open_neighbours(monkeypatch):
+    """追加 10.0.0.5 不會連帶放行 10.0.0.6。守：白名單被改成網段比對。"""
+    monkeypatch.setenv("YT_ALLOWED_LLM_HOSTS", "10.0.0.5")
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://10.0.0.6:1234/v1/chat/completions")
+
+
+def test_X7_public_name_rejected_without_dns_lookup(monkeypatch):
+    """公開網域以字面拒絕，且不呼叫 getaddrinfo。守：改回先 DNS 解析再判 IP（結果會受解析影響）。"""
+    import socket
+
+    def no_dns(*args, **kwargs):
+        raise AssertionError("不該做 DNS 解析")
+
+    monkeypatch.setattr(socket, "getaddrinfo", no_dns)
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("https://api.openai.com/v1/chat/completions")
+
+
+def test_X8_malformed_env_entry_is_skipped_fail_closed(monkeypatch):
+    """格式錯誤的環境變數項目略過：不拋 ValueError，也不放寬白名單。"""
+    monkeypatch.setenv("YT_ALLOWED_LLM_HOSTS", "[fd00::5, :1234")
+    with pytest.raises(LLMError, match="不合規"):
+        assert_local("http://[fd00::5]:1234/v1/chat/completions")
 
 
 # ── base_url / model ────────────────────────────────────────────────

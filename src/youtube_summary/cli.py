@@ -13,6 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import llm
 from .local_guard import _safe_write_path, enforce_local_only, safe_rmtree_within
 
 
@@ -428,8 +429,9 @@ def main(argv=None) -> int:
 
     # enforce_local_only 不可包在 try/except Exception 裡，
     # 讓 SystemExit 穿透出去
+    # 守門檢查的是實際會用的端點（llm.base_url()，受 YT_LLM_BASE_URL 影響），不是寫死的字串。
     config = {
-        "providers": [{"baseUrl": "http://127.0.0.1:1234/v1"}],
+        "providers": [{"baseUrl": llm.base_url()}],
         "model": {"fallbacks": []},
     }
     enforce_local_only(config, output_dir)

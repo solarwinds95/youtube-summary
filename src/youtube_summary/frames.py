@@ -448,7 +448,7 @@ def verify_vision_env(probe: Callable[[], str] | None = None) -> None:
     except LLMError as e:
         raise FrameError(
             f"視覺模型 {vision} 的端點不是本地：{e}。"
-            f"修法：把 YT_LLM_BASE_URL 指向本地端點（loopback 或 RFC1918）。"
+            f"修法：把 YT_LLM_BASE_URL 指向本地端點（見 llm 的 host 白名單）。"
         ) from e
 
     req = urllib.request.Request(url, headers={"Accept": "application/json"})

@@ -736,3 +736,79 @@ def test_output_dir_outside_whitelist_still_rejected(tmp_path):
         lg.ALLOWED_OUTPUT_DIRS = original
 
     assert any("not in allowed output dirs" in v for v in violations)
+
+
+# --- 模型端點白名單：startup guard 與 llm 共用同一份清單（2026-11-30） -----
+
+def _guard_out_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """把輸出目錄放進白名單，讓測試只看端點違規。"""
+    import youtube_summary.local_guard as lg
+
+    out_dir = str(tmp_path / "out")
+    os.makedirs(out_dir, exist_ok=True)
+    monkeypatch.setattr(lg, "ALLOWED_OUTPUT_DIRS", (out_dir,))
+    return out_dir
+
+
+def _guard_passed(*args, **kwargs):
+    """哨兵：守門放行後，cli.main 的第一個動作（_sweep_stale_tmp）。丟出它就代表守門沒擋。"""
+    raise RuntimeError("GUARD_PASSED")
+
+
+def test_L1_guard_accepts_env_extra_llm_host(tmp_path, monkeypatch):
+    """YT_ALLOWED_LLM_HOSTS 追加的主機，startup guard 也要放行（兩份清單不分岔）。
+    守：local_guard 改回只看自己的 ALLOWED_HOSTS。"""
+    out_dir = _guard_out_dir(tmp_path, monkeypatch)
+    monkeypatch.setenv("YT_ALLOWED_LLM_HOSTS", "10.0.0.5")
+    violations = check_local_only(_config([{"baseUrl": "http://10.0.0.5:1234/v1"}]), out_dir)
+    assert violations == [], f"追加的主機應放行，實際：{violations}"
+
+
+def test_L2_guard_rejects_unlisted_private_host(tmp_path, monkeypatch):
+    """未追加時 10.0.0.5 → 違規。守：guard 白名單被加寬成整段 RFC1918。"""
+    out_dir = _guard_out_dir(tmp_path, monkeypatch)
+    monkeypatch.delenv("YT_ALLOWED_LLM_HOSTS", raising=False)
+    violations = check_local_only(_config([{"baseUrl": "http://10.0.0.5:1234/v1"}]), out_dir)
+    assert any("non-local endpoint" in v for v in violations), violations
+
+
+def test_L3_cli_guard_checks_the_real_endpoint(tmp_path, monkeypatch):
+    """cli.main 把 YT_LLM_BASE_URL 交給 guard：指向未列入白名單的 10.9.9.9 → 啟動即拒絕。
+    守：cli.py 改回寫死的 http://127.0.0.1:1234/v1（守門檢查不到真實端點）。"""
+    import youtube_summary.cli as cli
+
+    out_dir = _guard_out_dir(tmp_path, monkeypatch)
+    monkeypatch.setenv("YT_LLM_BASE_URL", "http://10.9.9.9:1234")
+    monkeypatch.delenv("YT_ALLOWED_LLM_HOSTS", raising=False)
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", _guard_passed)
+
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", out_dir])
+    assert "10.9.9.9" in str(exc.value), str(exc.value)
+
+
+def test_L4_cli_guard_passes_default_endpoint(tmp_path, monkeypatch):
+    """未設 YT_LLM_BASE_URL → 預設 192.168.88.3 → 守門放行（哨兵才是通過的證據）。"""
+    import youtube_summary.cli as cli
+
+    out_dir = _guard_out_dir(tmp_path, monkeypatch)
+    monkeypatch.delenv("YT_LLM_BASE_URL", raising=False)
+    monkeypatch.delenv("YT_ALLOWED_LLM_HOSTS", raising=False)
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", _guard_passed)
+
+    with pytest.raises(RuntimeError, match="GUARD_PASSED"):
+        cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", out_dir])
+
+
+def test_L5_cli_guard_honours_env_extra_host(tmp_path, monkeypatch):
+    """逃生口在 CLI 路徑也有效：YT_LLM_BASE_URL 指向 YT_ALLOWED_LLM_HOSTS 追加的 10.0.0.5 → 放行。
+    守：cli 與 local_guard 其中一邊只認預設清單。"""
+    import youtube_summary.cli as cli
+
+    out_dir = _guard_out_dir(tmp_path, monkeypatch)
+    monkeypatch.setenv("YT_LLM_BASE_URL", "http://10.0.0.5:1234")
+    monkeypatch.setenv("YT_ALLOWED_LLM_HOSTS", "10.0.0.5")
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", _guard_passed)
+
+    with pytest.raises(RuntimeError, match="GUARD_PASSED"):
+        cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", out_dir])

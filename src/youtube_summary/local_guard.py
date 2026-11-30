@@ -7,11 +7,14 @@ import shutil
 from pathlib import Path
 from urllib.parse import urlparse
 
+from . import llm as _llm  # 單一白名單來源：見 llm._allowed_hosts()
 from .errors import FetchError
 
 __all__ = ["check_local_only", "enforce_local_only"]
 
 # 啟動時合規白名單：只有這幾個 host 才被視為本地端點。
+# 預設值的單一來源是 llm.DEFAULT_ALLOWED_HOSTS；判斷時用 llm._allowed_hosts()，
+# 因此 YT_ALLOWED_LLM_HOSTS 追加的主機在這裡同樣生效。兩份清單會分岔，所以只留一份。
 #
 # 為什麼 192.168.88.3 在這裡：它是 Thunderbolt 4 直連的推論機
 # （Mac Studio Ultra 128GB），提供 LM Studio(:1234) 與 bge-m3 embedding(:8090)。
@@ -24,7 +27,7 @@ __all__ = ["check_local_only", "enforce_local_only"]
 # 不能只靠 loopback 判斷：本機 127.0.0.1 的 1234/8090 是關閉的，
 # 真正的推論服務只在 192.168.88.3 上。
 # 權限不可變更：改為 frozenset 防止外部模組意外/惡意修改白名單。
-ALLOWED_HOSTS = frozenset({"127.0.0.1", "localhost", "::1", "192.168.88.3"})
+ALLOWED_HOSTS = _llm.DEFAULT_ALLOWED_HOSTS
 
 # 輸出目錄白名單：僅允許寫入這些根目錄下的子路徑。
 #
@@ -88,7 +91,7 @@ def _parse_url(url: str):
 
 
 def _endpoint_is_local(url: str) -> bool:
-    """Return True only when the URL's host is in ALLOWED_HOSTS."""
+    """Return True only when the URL's host is on the effective allowlist (llm._allowed_hosts)."""
     try:
         parsed = _parse_url(str(url))
     except ValueError:
@@ -101,7 +104,7 @@ def _endpoint_is_local(url: str) -> bool:
     if hostname is None:
         # Fail-safe: cannot determine the host, do not let it pass silently.
         return False
-    return hostname.lower() in ALLOWED_HOSTS
+    return hostname.lower() in _llm._allowed_hosts()
 
 
 def _output_dir_is_allowed(output_dir: str) -> bool:
