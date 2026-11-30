@@ -71,16 +71,15 @@ def frame_src(frame: Path | str, root: Path | str | None = None) -> str:
     """圖片在文件裡的相對路徑：從 frames/ 那一層往後全部保留。
 
     使用者裁定（2026-11-29）：圖檔路徑含 video_id，避免不同影片互相覆蓋。
-    所以輸出目錄長這樣：
+    所以輸出目錄長這樣（cli._extract_and_describe 每章寫一個子目錄）：
 
-        out_dir/frames/<video_id>/frame_12.0.jpg
+        out_dir/frames/<video_id>/chNNN/frame_12.0.jpg
 
     文件裡的相對路徑必須完整對應，否則 html 找不到圖：
 
-        frames/<video_id>/frame_12.0.jpg
+        frames/<video_id>/chNNN/frame_12.0.jpg
 
-    （production 是扁平寫入：frames/<video_id>/frame_<秒>.jpg，
-    沒有 chNNN 那一層。測試 fixture 用 chNNN 只是為了分章可讀。）
+    chNNN 是章節序號（從 000 起）。同一支影片不同章的圖，即使秒數相同也不會互相覆蓋。
 
     **不做層數驗證**：找**前面往後的第一個**"frames" 目錄名，把它之後的全部接起來。
     為什麼是第一個不是最後一個：video_id 可能剛好叫 "frames"

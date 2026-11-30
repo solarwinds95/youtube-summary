@@ -81,7 +81,8 @@ def _render_header(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _render_chapter(chapter: dict, idx: int) -> str:
+def _render_chapter(chapter: dict, idx: int,
+                    descriptions: list[str] | None = None) -> str:
     title = _escape_md(str(chapter.get("title", "") or ""))
     timerange = fmt_range(
         float(chapter.get("start", 0) or 0),
@@ -100,6 +101,12 @@ def _render_chapter(chapter: dict, idx: int) -> str:
         if en:
             lines.extend(["", f"**English** — {en}"])
 
+    if descriptions:
+        lines.extend(["", "**畫面**"])
+        for d in descriptions:
+            one = " ".join(str(d).split())  # 壓成單行，避免破壞清單
+            lines.append(f"- {_escape_md(one)}")
+
     lines.append("")
     lines.append("---")
     return "\n".join(lines)
@@ -107,7 +114,8 @@ def _render_chapter(chapter: dict, idx: int) -> str:
 
 def render_markdown(summary: dict, meta: dict,
                     outdir: Path | None = None,
-                    out_path: Path | None = None) -> Path:
+                    out_path: Path | None = None,
+                    chapter_descriptions: list[list[str]] | None = None) -> Path:
     """輸出 {video_id}-{slug}.md，回傳寫入路徑。"""
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
@@ -121,8 +129,11 @@ def render_markdown(summary: dict, meta: dict,
     chapters = list(summary.get("chapters", []) or [])
 
     parts: list[str] = [_render_header(meta, summary)]
-    for i, ch in enumerate(chapters, 1):
-        parts.append(_render_chapter(dict(ch), i))
+    for i, ch in enumerate(chapters):
+        descs = (chapter_descriptions[i]
+                 if chapter_descriptions and i < len(chapter_descriptions)
+                 else None)
+        parts.append(_render_chapter(dict(ch), i + 1, descriptions=descs))
 
 
     body = "\n".join(parts)

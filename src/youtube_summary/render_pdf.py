@@ -94,7 +94,8 @@ def _render_toc(chapters: Sequence[Mapping]) -> str:
 
 # ── Seam 5：章節中英兩欄（或單欄）─────────────────────────
 
-def _render_chapter_pair(chapter: Mapping) -> str:
+def _render_chapter_pair(chapter: Mapping,
+                         descriptions: list[str] | None = None) -> str:
     num = _chapter_number(chapter)
     title = _escape(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
@@ -125,6 +126,11 @@ def _render_chapter_pair(chapter: Mapping) -> str:
         f'  <p class="timerange">{timerange}</p>',
         f"  {cols}",
     ]
+    if descriptions:
+        body.append('  <div class="visual-notes"><ul>')
+        for d in descriptions:
+            body.append(f"    <li>{_escape(str(d))}</li>")
+        body.append("  </ul></div>")
     if img_tag:
         body.append(f"  {img_tag}")
     body.append("</section>")
@@ -173,7 +179,8 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 
 
 def _build_html(summary: Mapping, meta: Mapping,
-                frames: Sequence[Sequence[Path]] | None = None) -> str:
+                frames: Sequence[Sequence[Path]] | None = None,
+                chapter_descriptions: list[list[str]] | None = None) -> str:
     chapters = list(summary.get("chapters", []) or [])
     chapter_count = len(chapters)
 
@@ -205,7 +212,10 @@ def _build_html(summary: Mapping, meta: Mapping,
             group = chapter_frames[i]
             if group:
                 ch2["frame"] = str(group[0])
-        parts.append(_render_chapter_pair(ch2))
+        descs = (chapter_descriptions[i]
+                 if chapter_descriptions and i < len(chapter_descriptions)
+                 else None)
+        parts.append(_render_chapter_pair(ch2, descriptions=descs))
     parts.append("</body></html>")
     return "\n".join(parts)
 
@@ -214,7 +224,8 @@ def _build_html(summary: Mapping, meta: Mapping,
 
 def render_pdf(summary: Mapping, meta: Mapping,
                frames: Sequence[Sequence[Path]] | None = None,
-               outdir: str | Path | None = None) -> Path:
+               outdir: str | Path | None = None,
+               chapter_descriptions: list[list[str]] | None = None) -> Path:
     """產出 PDF 並回傳絕對路徑。"""
     if not meta.get("id"):
         raise PDFError("meta 缺少必要欄位：id")
@@ -230,7 +241,8 @@ def render_pdf(summary: Mapping, meta: Mapping,
     slug = slugify(title)
     out_path = (out_dir / f"{video_id}-{slug}.pdf").resolve()
 
-    html_str = _build_html(summary, meta, frames)
+    html_str = _build_html(summary, meta, frames,
+                           chapter_descriptions=chapter_descriptions)
     HTML(string=html_str).write_pdf(str(out_path))
 
     return out_path

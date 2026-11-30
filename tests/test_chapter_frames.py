@@ -109,20 +109,6 @@ def test_render_markdown_defaults_to_title_name(tmp_path):
     assert out.exists()
 
 
-def test_split_by_chapter_splits_and_drops_none():
-    """扁平按每章張數切開，過濾 None，位置不位移。"""
-    from pathlib import Path
-    from youtube_summary.cli import _split_by_chapter
-    a, b, c = Path("a.jpg"), Path("b.jpg"), Path("c.jpg")
-    flat = [a, None, b, c]
-    r = _split_by_chapter(flat, [2, 1, 1])
-    assert r == [[a], [b], [c]], f"實際 {r}"
-
-
-def test_split_by_chapter_empty_when_no_frames():
-    from youtube_summary.cli import _split_by_chapter
-    assert _split_by_chapter([], [3, 3]) == [[], []]
-
 def test_html_takes_first_frame_per_chapter(tmp_path):
     """一章多張圖時，html 只放第一張。
 
@@ -219,51 +205,50 @@ def test_html_uses_root_for_frame_src(tmp_path):
     assert "ancestor" not in text, "相對路徑不該含 outdir 的上層"
 
 
-def _stub_pipeline(monkeypatch, cli, tmp_path, fps):
-    """把 run_pipeline 的前段全部 stub 掉，只留抽幀與 renderer 接線。"""
-    ch = {"index": 0, "title": "c", "start": 0.0, "end": 10.0,
-          "text": "a", "zh": "s", "en": None}
+def _stub_pipeline(monkeypatch, cli, tmp_path):
+    """把 run_pipeline 的前段（網路、轉錄、摘要）換成假資料。
+
+    抽幀由各測試自行 stub（_extract_and_describe），這裡不碰抽幀相關函式。
+    """
+    ch0 = {"index": 0, "title": "c0", "start": 0.0, "end": 10.0,
+           "text": "a", "zh": "s", "en": None}
+    ch1 = dict(ch0, index=1, title="c1", start=10.0, end=20.0)
     monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "x", "title": "t", "duration": 100.0})
     monkeypatch.setattr(cli, "check_duration", lambda *a, **k: None)
     monkeypatch.setattr(cli, "pick_source", lambda meta, prefer="auto": {"kind": "manual", "lang": "zh-TW"})
-    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
-    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [ch, dict(ch, index=1)])
-    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([ch, dict(ch, index=1)], "總結"))
+    monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 20.0, "text": "a"}], "manual"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [ch0, ch1])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([ch0, ch1], "總結"))
     monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "x.md")
-    monkeypatch.setattr(cli, "_has_visual_cue", lambda *a, **k: True)
-    monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [2, 1])
-    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [0.0])
-    monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
-    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: fps)
 
 
 def test_run_pipeline_passes_nested_frames_to_renderers(monkeypatch, tmp_path):
-    """run_pipeline 要把扁平抽幀結果轉成巢狀再交給 renderer。
+    """run_pipeline 把 _extract_and_describe 回的巢狀結果原樣交給 renderer。
 
-    守 M1：把 `cfs = _split_by_chapter(...)` 還原成 `cfs = frames`，
-    renderer 會收到扁平 list，這裡就紅。
+    守：run_pipeline 不得把巢狀攤平成扁平 list 再交出去。
+    變異例：`frames=[p for g in chapter_frames for p in g]`，
+    renderer 會收到 [a0, a1, b0]，這裡紅。
     """
     import youtube_summary.cli as cli
 
-    fps = [tmp_path / "a.jpg", None, tmp_path / "b.jpg"]
-    for f in fps:
-        if f is not None:
-            f.write_bytes(b"fake")
+    a0, a1, b0 = tmp_path / "a0.jpg", tmp_path / "a1.jpg", tmp_path / "b0.jpg"
+    nested = [[a0, a1], [b0]]
+    descs = [["甲一", "甲二"], ["乙一"]]
+    _stub_pipeline(monkeypatch, cli, tmp_path)
+    monkeypatch.setattr(cli, "_extract_and_describe", lambda *a, **k: (nested, descs))
 
-    _stub_pipeline(monkeypatch, cli, tmp_path, fps)
+    got: dict = {}
 
-    got = {}
-
-    def spy_pdf(summary, meta, frames=None, outdir=None):
-        got["pdf"] = frames
+    def spy_pdf(summary, meta, frames=None, outdir=None, chapter_descriptions=None):
+        got["pdf"] = (frames, chapter_descriptions)
         d = Path(outdir)
         d.mkdir(parents=True, exist_ok=True)
         p = d / "x.pdf"
         p.write_bytes(b"%PDF")
         return p
 
-    def spy_html(summary, meta, frames=None, outdir=None):
-        got["html"] = frames
+    def spy_html(summary, meta, frames=None, outdir=None, chapter_descriptions=None):
+        got["html"] = (frames, chapter_descriptions)
         d = Path(outdir)
         d.mkdir(parents=True, exist_ok=True)
         p = d / "x.html"
@@ -275,49 +260,46 @@ def test_run_pipeline_passes_nested_frames_to_renderers(monkeypatch, tmp_path):
 
     cli.run_pipeline("https://youtu.be/x",
                      {"format": ["pdf", "html"], "lang": "zh-TW"},
-                     tmp_path, tmp_path / "out")
+                     tmp_path, tmp_path / "out",
+                     need_visual=True, wanted=["pdf", "html"])
 
     for key in ("pdf", "html"):
-        f = got[key]
-        assert isinstance(f, list), f"{key} 應收到 list，實際 {type(f).__name__}"
-        assert all(isinstance(g, list) for g in f), f"{key} 應是巢狀 list[list[Path]]，實際 {f}"
-        assert f == [[fps[0]], [fps[2]]], f"{key} 章節分組錯：{f}"
+        frames, descriptions = got[key]
+        assert frames == nested, f"{key} 收到的 frames 不是原樣的巢狀結構：{frames}"
+        assert descriptions == descs, f"{key} 收到的描述錯：{descriptions}"
 
 
-def test_run_frames_stage_passes_nested_frames(monkeypatch, tmp_path):
-    """_run_frames_stage 也要轉成巢狀。
+def test_finish_passes_nested_frames_to_renderers(monkeypatch, tmp_path):
+    """finish_pipeline 與 run_pipeline 共用 _extract_and_describe，分章後巢狀交給 html。
 
-    守 M2：這個函式獨立於 run_pipeline，改回扁平會 TypeError。
+    這裡不 stub 分章：allocate → extract → None 過濾都走真的程式碼，
+    只換掉 I/O（影片下載、ffmpeg）與前段網路呼叫。
+    守：finish 若改成扁平 frames 或漏掉 None 過濾，html 收到的結構就不對，這裡紅。
     """
     import youtube_summary.cli as cli
 
     out_dir = tmp_path / "out"
     out_dir.mkdir()
-    (out_dir / "x-測試.md").write_text("# x\n", encoding="utf-8")
+    md = out_dir / "x-測試.md"
+    md.write_text("# x\n", encoding="utf-8")
 
-    fps = [tmp_path / "a.jpg", None]
-    for f in fps:
-        if f is not None:
-            f.write_bytes(b"fake")
-
+    frame_a = tmp_path / "a.jpg"
+    ch = {"index": 0, "title": "c", "start": 0.0, "end": 10.0,
+          "text": "a", "zh": "s", "en": None}
     monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "x", "title": "t", "duration": 100.0})
+    monkeypatch.setattr(cli, "check_duration", lambda *a, **k: None)
     monkeypatch.setattr(cli, "pick_source", lambda meta, prefer="auto": {"kind": "manual", "lang": "zh-TW"})
     monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
-    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [
-        {"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}
-    ])
-    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([{"index": 0, "title": "c", "start": 0.0, "end": 10.0, "text": "a", "zh": "s", "en": None}], "總結"))
-    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: out_dir / "x.md")
-    monkeypatch.setattr(cli, "_has_visual_cue", lambda *a, **k: True)
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [ch])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([ch], "總結"))
     monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [2])
-    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [0.0])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [0.0, 1.0])
     monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
-    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: fps)
-    monkeypatch.setattr(cli, "should_check_vision", lambda *a, **k: False)
+    monkeypatch.setattr(cli, "extract_frames", lambda *args, **kw: [frame_a, None])
 
-    got = {}
+    got: dict = {}
 
-    def spy_html(summary, meta, frames=None, outdir=None):
+    def spy_html(summary, meta, frames=None, outdir=None, chapter_descriptions=None):
         got["html"] = frames
         d = Path(outdir)
         d.mkdir(parents=True, exist_ok=True)
@@ -327,11 +309,13 @@ def test_run_frames_stage_passes_nested_frames(monkeypatch, tmp_path):
 
     monkeypatch.setattr(cli, "render_html", spy_html)
 
-    rc = cli._run_frames_stage("https://youtu.be/x", out_dir, "x",
-                               {"format": ["html"], "lang": "zh-TW"})
+    res = cli.finish_pipeline("https://youtu.be/x",
+                              {"lang": "zh-TW", "no_describe": True},
+                              out_dir, "x", md, ["html"])
 
-    assert rc == 0, f"_run_frames_stage 應回 0，實際 {rc}"
-    assert got.get("html") == [[fps[0]]], f"html 收到錯的 frames：{got.get('html')}"
+    assert got.get("html") == [[frame_a]], f"html 應收到巢狀且已濾掉 None 的 frames：{got.get('html')}"
+    assert res["html"] is not None, "wanted 含 html，應有產出"
+
 
 def test_render_markdown_creates_missing_parent_dirs(tmp_path):
     """out_path 的父目錄不存在時要自動建立。
@@ -417,11 +401,13 @@ def test_pdf_embeds_one_image_per_chapter(tmp_path):
     )
 
 
-def test_run_frames_stage_overwrites_existing_md(monkeypatch, tmp_path):
-    """_run_frames_stage 要覆寫既有 MD，不是多產一份。
+def test_finish_rewrites_same_md(monkeypatch, tmp_path):
+    """finish_pipeline 覆寫既有 md（out_path=md_path），不是多產一份。
 
-    標題若變了（例如 YouTube 改了），不用 out_path 會產生第二個檔名，
-    同一個影片留下兩份 md。
+    標題變了（新標題 ≠ 舊檔名的 slug）時，不指定 out_path 會寫出 x-新標題.md，
+    舊的 x-舊標題.md 留著，同一支影片兩份 md。
+    守 M2：拿掉 finish_pipeline 裡 render_markdown 的 out_path=md_path，這裡紅。
+    必須走到 render_markdown（描述非 None），否則 M2 所在的那一行不會被執行。
     """
     import youtube_summary.cli as cli
 
@@ -430,29 +416,28 @@ def test_run_frames_stage_overwrites_existing_md(monkeypatch, tmp_path):
     old_md = out_dir / "x-舊標題.md"
     old_md.write_text("# 舊\n", encoding="utf-8")
 
-    fps = [tmp_path / "a.jpg"]
-    fps[0].write_bytes(b"fake")
-
     ch = {"index": 0, "title": "c", "start": 0.0, "end": 10.0,
           "text": "a", "zh": "s", "en": None}
     monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "x", "title": "新標題", "duration": 100.0})
+    monkeypatch.setattr(cli, "check_duration", lambda *a, **k: None)
     monkeypatch.setattr(cli, "pick_source", lambda meta, prefer="auto": {"kind": "manual", "lang": "zh-TW"})
     monkeypatch.setattr(cli, "acquire_transcript", lambda *a, **k: ([{"start": 0.0, "end": 10.0, "text": "a"}], "manual"))
     monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [ch])
     monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([ch], "總結"))
-    monkeypatch.setattr(cli, "_has_visual_cue", lambda *a, **k: True)
     monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [1])
     monkeypatch.setattr(cli, "pick_timestamps", lambda *a, **k: [0.0])
     monkeypatch.setattr(cli, "fetch_video", lambda *a, **k: tmp_path / "v.mp4")
-    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: fps)
-    monkeypatch.setattr(cli, "should_check_vision", lambda *a, **k: False)
+    monkeypatch.setattr(cli, "extract_frames", lambda *a, **k: [tmp_path / "a.jpg"])
+    monkeypatch.setattr(cli, "describe_chapter_frames", lambda cf, **k: ["畫面描述甲"])
 
-    rc = cli._run_frames_stage("https://youtu.be/x", out_dir, "x",
-                               {"format": ["md"], "lang": "zh-TW"})
+    cli.finish_pipeline("https://youtu.be/x", {"lang": "zh-TW", "no_describe": False},
+                        out_dir, "x", old_md, [])
 
-    assert rc == 0
     mds = sorted(p.name for p in out_dir.glob("*.md"))
-    assert mds == ["x-舊標題.md"], f"應該只有原本那一份，實際 {mds}"
+    assert mds == ["x-舊標題.md"], f"應只有原本那一份，實際 {mds}"
+    text = old_md.read_text(encoding="utf-8")
+    assert "畫面描述甲" in text, "既有 md 應被覆寫，且含畫面描述"
+    assert "新標題" in text, "覆寫後的標題應是新的"
 
 
 def test_frame_src_symlinked_frames_under_frames_ancestor(tmp_path):
@@ -490,3 +475,94 @@ def test_frame_src_symlink_inside_outdir_keeps_video_id(tmp_path):
     p = out / "frames" / "vid1" / "x.jpg"
     got = frame_src(p, out)
     assert got == "frames/vid1/x.jpg", f"實際 {got}（video_id 層被吃掉）"
+
+
+# ── _extract_and_describe：逐章分組、None 不跨章位移、描述對齊 ──────
+
+def test_extract_and_describe_groups_frames_per_chapter(monkeypatch, tmp_path):
+    """allocate 回 [2, 0, 1]：章 0 得 2 張、章 1 得 0 張、章 2 得 1 張。
+
+    守：每章各自的子目錄 chNNN（不同章的圖不會因秒數相同而互相覆蓋）；
+    n=0 的章不呼叫 extract_frames，所以只呼叫兩次，目錄是 ch000 與 ch002。
+    """
+    import youtube_summary.cli as cli
+
+    chapters = [
+        {"index": 0, "title": "A", "start": 0.0, "end": 10.0, "text": "a"},
+        {"index": 1, "title": "B", "start": 10.0, "end": 20.0, "text": "b"},
+        {"index": 2, "title": "C", "start": 20.0, "end": 30.0, "text": "c"},
+    ]
+    calls: list[str] = []
+
+    def fake_extract(video, ts, outdir, **k):
+        calls.append(Path(outdir).name)
+        return [Path(outdir) / f"f{j}.jpg" for j in range(len(ts))]
+
+    monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [2, 0, 1])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda ch, text, count=None: [0.0] * (count or 0))
+    monkeypatch.setattr(cli, "extract_frames", fake_extract)
+
+    cf, cd = cli._extract_and_describe(
+        "https://youtu.be/x", {"no_describe": True}, chapters,
+        {"id": "v", "duration": 30.0}, tmp_path, video_path=tmp_path / "v.mp4")
+
+    base = tmp_path / "frames" / "v"
+    assert calls == ["ch000", "ch002"], f"抽幀目錄或呼叫次數不對：{calls}"
+    assert cf == [
+        [base / "ch000" / "f0.jpg", base / "ch000" / "f1.jpg"],
+        [],
+        [base / "ch002" / "f0.jpg"],
+    ], f"分組錯：{cf}"
+    assert cd is None, "no_describe 時描述為 None"
+
+
+def test_extract_and_describe_none_does_not_shift_across_chapters(monkeypatch, tmp_path):
+    """章 0 抽回 [a0, None]：只剩 a0；章 1 的 b0 必須留在章 1。
+
+    守：None 的過濾要在分章「之後」做。若先把扁平結果濾掉 None 再按 counts 切，
+    章 0 會拿到 [a0, b0]，章 1 變空。
+    """
+    import youtube_summary.cli as cli
+
+    a0, b0 = tmp_path / "a0.jpg", tmp_path / "b0.jpg"
+    chapters = [
+        {"index": 0, "title": "A", "start": 0.0, "end": 10.0, "text": "a"},
+        {"index": 1, "title": "B", "start": 10.0, "end": 20.0, "text": "b"},
+    ]
+    by_dir = {"ch000": [a0, None], "ch001": [b0]}
+    monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [2, 1])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda ch, text, count=None: [0.0] * (count or 0))
+    monkeypatch.setattr(cli, "extract_frames",
+                        lambda video, ts, outdir, **k: by_dir[Path(outdir).name])
+
+    cf, _ = cli._extract_and_describe(
+        "https://youtu.be/x", {"no_describe": True}, chapters,
+        {"id": "v", "duration": 20.0}, tmp_path, video_path=tmp_path / "v.mp4")
+
+    assert cf == [[a0], [b0]], f"None 讓章節位移：{cf}"
+
+
+def test_extract_and_describe_descriptions_align_with_chapters(monkeypatch, tmp_path):
+    """描述與章節一一對齊：沒有圖的章得到 []，不是 None，也不會拿到別章的描述。"""
+    import youtube_summary.cli as cli
+
+    a0, c0 = tmp_path / "a0.jpg", tmp_path / "c0.jpg"
+    chapters = [
+        {"index": 0, "title": "A", "start": 0.0, "end": 10.0, "text": "a"},
+        {"index": 1, "title": "B", "start": 10.0, "end": 20.0, "text": "b"},
+        {"index": 2, "title": "C", "start": 20.0, "end": 30.0, "text": "c"},
+    ]
+    by_dir = {"ch000": [a0], "ch002": [c0]}
+    monkeypatch.setattr(cli, "allocate_frames", lambda *a, **k: [1, 0, 1])
+    monkeypatch.setattr(cli, "pick_timestamps", lambda ch, text, count=None: [0.0] * (count or 0))
+    monkeypatch.setattr(cli, "extract_frames",
+                        lambda video, ts, outdir, **k: by_dir[Path(outdir).name])
+    monkeypatch.setattr(cli, "describe_chapter_frames",
+                        lambda cf, **k: [f"畫面{p.stem}" for p in cf])
+
+    cf, cd = cli._extract_and_describe(
+        "https://youtu.be/x", {}, chapters,
+        {"id": "v", "duration": 30.0}, tmp_path, video_path=tmp_path / "v.mp4")
+
+    assert cf == [[a0], [], [c0]], f"分組錯：{cf}"
+    assert cd == [["畫面a0"], [], ["畫面c0"]], f"描述沒有與章節對齊：{cd}"

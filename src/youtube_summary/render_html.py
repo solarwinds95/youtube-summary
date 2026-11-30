@@ -69,7 +69,8 @@ def _build_head(meta: dict, summary: dict) -> str:
 
 def _build_chapter_section(chapter: dict, idx: int,
                            frame: Path | str | None = None,
-                           root: Path | str | None = None) -> str:
+                           root: Path | str | None = None,
+                           descriptions: list[str] | None = None) -> str:
     """單章的 <section> 區塊。"""
     title = _escape_html(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
@@ -81,6 +82,12 @@ def _build_chapter_section(chapter: dict, idx: int,
         f'<time datetime="{_fmt_iso_duration(start)}">{fmt_time(start)}</time>',
         f"<p>{zh}</p>",
     ]
+    # 描述放在圖之前：讀者先看到文字，再看到對應的圖。
+    if descriptions:
+        parts.append('<div class="visual-notes"><ul>')
+        for d in descriptions:
+            parts.append(f"<li>{_escape_html(str(d))}</li>")
+        parts.append("</ul></div>")
     if frame is not None:
         src = _escape_html(frame_src(frame, root))
         parts.append(
@@ -163,7 +170,8 @@ nav li { margin: 0.5rem 0; font-size: 1rem; }
 
 def render_html(summary: dict, meta: dict,
                 frames: list[list[Path]] | None = None,
-                outdir: Path | str | None = None) -> Path:
+                outdir: Path | str | None = None,
+                chapter_descriptions: list[list[str]] | None = None) -> Path:
     """組裝完整 HTML 並寫檔，回傳寫入路徑。"""
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
@@ -200,11 +208,15 @@ def render_html(summary: dict, meta: dict,
 
     html_parts.append(toc)
     html_parts.append("<article>")
-    for i, chapter in enumerate(chapters, 1):
-        group = frames[i - 1] if frames and i <= len(frames) else []
+    for i, chapter in enumerate(chapters):
+        group = frames[i] if frames and i < len(frames) else []
         frame = group[0] if group else None
+        descs = (chapter_descriptions[i]
+                 if chapter_descriptions and i < len(chapter_descriptions)
+                 else None)
         html_parts.append(
-            _build_chapter_section(dict(chapter), i, frame=frame, root=out_dir)
+            _build_chapter_section(dict(chapter), i + 1, frame=frame, root=out_dir,
+                                   descriptions=descs)
         )
     html_parts.append("</article>")
     html_parts.append("</body>")

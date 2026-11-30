@@ -7,11 +7,13 @@ from pathlib import Path
 
 import pytest
 
+from youtube_summary.errors import LLMError
 from youtube_summary.frames import (
     FrameError,
     _cue_timestamps,
     _dense_timestamps,
     _has_visual_cue,
+    describe_chapter_frames,
     describe_frame,
     extract_frames,
     pick_timestamps,
@@ -340,3 +342,65 @@ def test_frame_scale_does_not_upscale_small_video(tmp_path):
     frames = extract_frames(video, [1.0], tmp_path / "out2")
     w, h = Image.open(frames[0]).size
     assert w == 640, f"不該放大，實際 {w}"
+
+
+# ── describe_chapter_frames：每章選 N 張，斷言「選了哪幾張」 ─────────
+
+def _frames_named(n: int) -> list[Path]:
+    return [Path(f"f{i}.jpg") for i in range(n)]
+
+
+def _recording_llm(seen: list[str], fail_on: frozenset[str] = frozenset()):
+    """假視覺模型：把被選中的檔名記進 seen；fail_on 內的檔名拋 FrameError。"""
+    def call(img: Path) -> str:
+        seen.append(img.name)
+        if img.name in fail_on:
+            raise FrameError("假裝這張失敗")
+        return f"描述 {img.name}"
+    return call
+
+
+def test_describe_chapter_frames_n4_per3_picks_f0_f2_f3():
+    """n=4、per=3 → 選 f0、f2、f3。int() 會選成 f0、f1、f3（前段擠在一起）。"""
+    seen: list[str] = []
+    describe_chapter_frames(_frames_named(4), per_chapter=3, llm_call=_recording_llm(seen))
+    assert seen == ["f0.jpg", "f2.jpg", "f3.jpg"], f"選點錯（int() 會得 f1）：{seen}"
+
+
+def test_describe_chapter_frames_n8_per4_picks_f0_f2_f5_f7():
+    """n=8、per=4 → 選 f0、f2、f5、f7。int() 會選成 f0、f2、f4、f7。"""
+    seen: list[str] = []
+    describe_chapter_frames(_frames_named(8), per_chapter=4, llm_call=_recording_llm(seen))
+    assert seen == ["f0.jpg", "f2.jpg", "f5.jpg", "f7.jpg"], f"選點錯（int() 會得 f4）：{seen}"
+
+
+def test_describe_chapter_frames_per2_takes_head_and_tail():
+    """per=2 必取頭尾：n=7 → f0、f6。"""
+    seen: list[str] = []
+    describe_chapter_frames(_frames_named(7), per_chapter=2, llm_call=_recording_llm(seen))
+    assert seen == ["f0.jpg", "f6.jpg"], f"per=2 應取頭尾：{seen}"
+
+
+def test_describe_chapter_frames_one_failure_is_skipped_not_raised():
+    """單張 FrameError 跳過：f1 失敗 → 仍逐張嘗試，回 f0、f2 兩筆描述，不拋錯。"""
+    seen: list[str] = []
+    out = describe_chapter_frames(
+        _frames_named(3), per_chapter=3,
+        llm_call=_recording_llm(seen, fail_on=frozenset({"f1.jpg"})))
+    assert seen == ["f0.jpg", "f1.jpg", "f2.jpg"], f"應逐張嘗試：{seen}"
+    assert out == ["描述 f0.jpg", "描述 f2.jpg"], f"應只剩成功的兩筆：{out}"
+
+
+def test_describe_chapter_frames_empty_returns_empty():
+    seen: list[str] = []
+    assert describe_chapter_frames([], per_chapter=3, llm_call=_recording_llm(seen)) == []
+    assert seen == [], "空清單不該呼叫視覺模型"
+
+
+def test_describe_chapter_frames_llm_error_is_not_swallowed():
+    """LLMError（不合規端點）是拒絕，不是單張失敗：必須中止，不能當成跳過。"""
+    def refuse(img: Path) -> str:
+        raise LLMError("端點不合規")
+
+    with pytest.raises(LLMError):
+        describe_chapter_frames(_frames_named(3), per_chapter=3, llm_call=refuse)

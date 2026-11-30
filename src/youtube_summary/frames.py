@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 
 import base64
@@ -18,6 +19,8 @@ from typing import Callable
 
 from . import llm
 from .errors import FrameError, LLMError
+
+log = logging.getLogger(__name__)
 
 
 VISUAL_CUES = [
@@ -557,3 +560,40 @@ def describe_frame(image: Path, llm_call: Callable[[Path], str] | None = None) -
         raise FrameError("視覺模型回傳空描述")
 
     return result.strip()
+
+
+def describe_chapter_frames(
+    chapter_frames: list[Path],
+    per_chapter: int | None = None,
+    llm_call: Callable[[Path], str] | None = None,
+) -> list[str]:
+    """每章選 N 張描述。單張 FrameError 跳過，不讓整份文件失敗。
+
+    LLMError（例如不合規端點）不在這裡捕捉：那是拒絕，不是單張失敗，必須中止。
+
+    per_chapter 為 None 時每次呼叫都讀 frames_per_chapter()，
+    測試才能用 monkeypatch 改環境變數。
+    """
+    if per_chapter is None:
+        per_chapter = frames_per_chapter()
+    n = len(chapter_frames)
+    if n == 0 or per_chapter <= 0:
+        return []
+    if n <= per_chapter:
+        picked = list(range(n))
+    elif per_chapter == 1:
+        picked = [0]
+    else:
+        # 用 round 而非 int：int 會把 n=4、per=3 選成 [0,1,3]，前段擠在一起。
+        picked = sorted({round(i * (n - 1) / (per_chapter - 1))
+                         for i in range(per_chapter)})
+
+    out: list[str] = []
+    for i in picked:
+        try:
+            out.append(describe_frame(chapter_frames[i], llm_call=llm_call))
+        except FrameError as e:
+            log.warning("第 %d 張描述失敗，跳過：%s", i, e)
+    if len(out) < len(picked):
+        log.warning("只成功 %d/%d 張", len(out), len(picked))
+    return out
