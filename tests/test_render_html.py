@@ -395,7 +395,7 @@ def test_html_includes_frame_images(tmp_path):
         ],
     }
     frames = [tmp_path / "frame_1.0.jpg"]
-    out = render_html(summary, meta, frames=frames, outdir=tmp_path)
+    out = render_html(summary, meta, frames=[[f] for f in frames], outdir=tmp_path)
 
     html = out.read_text(encoding="utf-8")
     assert "<img" in html, "HTML 沒有圖片"

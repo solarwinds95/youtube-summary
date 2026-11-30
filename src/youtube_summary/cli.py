@@ -218,6 +218,22 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
     raise CLIError(f"不支援的字幕來源：{kind}")
 
 
+def _split_by_chapter(flat: list[Path | None],
+                      counts: list[int]) -> list[list[Path]]:
+    """把扁平結果按每章張數切開，過濾 None。
+
+    ⚠️ 這是本工單的**臨時橋接**。工單 04 會用 _extract_and_describe
+    取代整個抽幀段（逐章呼叫 extract_frames，直接產出巢狀）。
+    04 合併後刪掉這個函式**與它的兩個單元測試**。
+    """
+    out: list[list[Path]] = []
+    pos = 0
+    for n in counts:
+        out.append([p for p in flat[pos:pos + n] if p is not None])
+        pos += n
+    return out
+
+
 def run_pipeline(url: str, opts, tmp_dir, out_dir) -> dict:
     """從 fetch_meta 到產出的完整流程。
 
@@ -273,6 +289,7 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir) -> dict:
     # 需同時指定 pdf 或 html。
     video_path = None
     frames = None
+    counts: list[int] = []
     needs_frames = (not no_frames) and ("pdf" in formats or "html" in formats)
     if needs_frames:
         video_path = fetch_video(url, tmp_dir)
@@ -284,13 +301,15 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir) -> dict:
             chapter_text = chapter.get("text", "")
             if n_frames > 0:
                 timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
-        frames_dir = out_dir / "frames"
+        frames_dir = out_dir / "frames" / str(meta["id"])
         frames = extract_frames(video_path, timestamps_all, frames_dir)
 
+    # cfs 要算在 if 外面，否則 --format md,html 會 UnboundLocalError
+    cfs = _split_by_chapter(frames or [], counts) if needs_frames else []
     if "pdf" in formats:
-        results["pdf"] = render_pdf(summary, meta, frames=frames, outdir=out_dir)
+        results["pdf"] = render_pdf(summary, meta, frames=cfs, outdir=out_dir)
     if "html" in formats:
-        results["html"] = render_html(summary, meta, frames=frames, outdir=out_dir)
+        results["html"] = render_html(summary, meta, frames=cfs, outdir=out_dir)
 
     return results
 
@@ -351,26 +370,19 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
         chapter_text = chapter.get("text", "")
         if n_frames > 0:
             timestamps_all.extend(pick_timestamps(chapter, chapter_text, count=n_frames))
-    frames = extract_frames(video_path, timestamps_all, output_dir / "frames")
-    # Do NOT filter out None here. extract_frames returns one entry per
-    # timestamp with None where extraction failed, and the position is the
-    # only thing tying an image to its chapter. Filtering compresses the list
-    # and shifts every later chapter onto the previous chapter's image --
-    # measured: 3 chapters x 2 frames, drop index 1, chapter 2 then renders
-    # chapter 1's second image.
+    frames = extract_frames(video_path, timestamps_all, output_dir / "frames" / video_id)
+    # 抽幀結果是扁平的（每章可能有 0..n 張，含 None 表示該張失敗）。
+    # 分章由 _split_by_chapter 負責：它按 counts 切開，並過濾掉 None。
+    # 過濾要在分章「之後」做，扁平階段先濾會讓後面章節整批前移、對錯章。
     #
-    # The three renderers already guard None (render_md.py:106,
-    # render_html.py:83, render_pdf.py:203), so passing the list through is
-    # both safe and position-preserving.
-    #
-    # The deeper defect -- renderers index frames[i-1], one slot per chapter,
-    # while the list holds every chapter's frames flattened -- is D1 ticket 01.
-    # Until that lands, a multi-frame-per-chapter run assigns the wrong image
-    # to chapters 2..n even with zero failures.
+    # 分好的巢狀清單才交給 renderer（契約 list[list[Path]]）。
+    # D1 ticket 01 之前 renderer 拿的是扁平清單並用 frames[i-1] 取圖，
+    # 那是章節錯位的來源；本工單已改成巢狀，錯位問題不再存在。
     
-    # 重寫 MD（帶圖片）
+    # 重寫 MD。用 out_path 指定既有檔案，否則標題若變了會多出一份，
+    # 舊的留著，同一個影片兩份 md。
     results: dict = {"md": None, "pdf": None, "html": None}
-    results["md"] = render_markdown(summary, meta, frames=frames, outdir=output_dir)
+    results["md"] = render_markdown(summary, meta, outdir=output_dir, out_path=md_path)
     
     # 依 --format 產 PDF/HTML
     raw_formats = opts.get("format", ["md"])
@@ -379,10 +391,14 @@ def _run_frames_stage(url: str, output_dir, video_id: str, opts) -> int:
     else:
         formats = list(raw_formats)
     
+    # 把扁平的抽幀結果按章節切開，renderer 收 list[list[Path]]。
+    # 這個階段一定要算，因為下面的 pdf/html 迴圈都用到它。
+    _cfs = _split_by_chapter(frames or [], counts)
+
     if "pdf" in formats:
-        results["pdf"] = render_pdf(summary, meta, frames=frames, outdir=output_dir)
+        results["pdf"] = render_pdf(summary, meta, frames=_cfs, outdir=output_dir)
     if "html" in formats:
-        results["html"] = render_html(summary, meta, frames=frames, outdir=output_dir)
+        results["html"] = render_html(summary, meta, frames=_cfs, outdir=output_dir)
     
     print(f"輸出：{results['md']}")
     if results.get("pdf"):

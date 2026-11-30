@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
-from .render_common import fmt_time, is_chinese_chapter
+from .render_common import frame_src, fmt_time, is_chinese_chapter
 _ESCAPE_MAP = {
     "&": "&amp;",
     "<": "&lt;",
@@ -68,7 +68,8 @@ def _build_head(meta: dict, summary: dict) -> str:
 
 
 def _build_chapter_section(chapter: dict, idx: int,
-                           frame: Path | str | None = None) -> str:
+                           frame: Path | str | None = None,
+                           root: Path | str | None = None) -> str:
     """單章的 <section> 區塊。"""
     title = _escape_html(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
@@ -81,7 +82,7 @@ def _build_chapter_section(chapter: dict, idx: int,
         f"<p>{zh}</p>",
     ]
     if frame is not None:
-        src = _escape_html(f"frames/{Path(frame).name}")
+        src = _escape_html(frame_src(frame, root))
         parts.append(
             f'<figure class="chapter-frame">'
             f'<img src="{src}" alt="章節畫面"></figure>'
@@ -161,7 +162,7 @@ nav li { margin: 0.5rem 0; font-size: 1rem; }
 
 
 def render_html(summary: dict, meta: dict,
-                frames: list | None = None,
+                frames: list[list[Path]] | None = None,
                 outdir: Path | str | None = None) -> Path:
     """組裝完整 HTML 並寫檔，回傳寫入路徑。"""
     if not meta.get("id"):
@@ -200,10 +201,11 @@ def render_html(summary: dict, meta: dict,
     html_parts.append(toc)
     html_parts.append("<article>")
     for i, chapter in enumerate(chapters, 1):
-        frame = None
-        if frames and i <= len(frames):
-            frame = frames[i - 1]
-        html_parts.append(_build_chapter_section(dict(chapter), i, frame=frame))
+        group = frames[i - 1] if frames and i <= len(frames) else []
+        frame = group[0] if group else None
+        html_parts.append(
+            _build_chapter_section(dict(chapter), i, frame=frame, root=out_dir)
+        )
     html_parts.append("</article>")
     html_parts.append("</body>")
     html_parts.append("</html>")

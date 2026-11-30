@@ -51,26 +51,24 @@ def test_extract_frames_preserves_none_positions():
             assert out[2] is not None
 
 
-def test_render_md_embeds_per_chapter_despite_gap(tmp_path):
+def test_render_md_has_no_images_despite_gap(tmp_path):
     """第 2 章無圖，第 1、3 章仍要有圖且不錯位。"""
     chapters = [_chapter(0, "A"), _chapter(1, "B"), _chapter(2, "C")]
     frames = [tmp_path / "f1.jpg", None, tmp_path / "f3.jpg"]
     frames[0].write_bytes(b"fake")
     frames[2].write_bytes(b"fake")
 
-    out = render_markdown(_summary(chapters), _meta(), frames=frames, outdir=tmp_path)
+    out = render_markdown(_summary(chapters), _meta(), outdir=tmp_path)
     md = out.read_text(encoding="utf-8")
 
-    assert "frames/f1.jpg" in md, "第 1 章應該有圖"
-    assert "frames/f3.jpg" in md, "第 3 章應該有圖"
-    assert "![B](" not in md, "第 2 章不該有圖"
+    # md 不含圖（2026-11-29 使用者裁定）：圖只出現在 html/pdf。
+    assert "![" not in md, f"md 不該有圖：{[l for l in md.splitlines() if '![' in l]}"
+    assert "frames/" not in md, "md 不該引用 frames/ 路徑"
 
 
 def test_render_md_no_images_when_all_none(tmp_path):
     chapters = [_chapter(0, "A"), _chapter(1, "B")]
-    out = render_markdown(
-        _summary(chapters), _meta(), frames=[None, None], outdir=tmp_path
-    )
+    out = render_markdown(_summary(chapters), _meta(), outdir=tmp_path)
     assert "![" not in out.read_text(encoding="utf-8")
 
 
@@ -80,7 +78,8 @@ def test_render_html_embeds_per_chapter_despite_gap(tmp_path):
     frames[0].write_bytes(b"fake")
     frames[2].write_bytes(b"fake")
 
-    out = render_html(_summary(chapters), _meta(), frames=frames, outdir=tmp_path)
+    # 契約是 list[list[Path]]：每章一個子清單。
+    out = render_html(_summary(chapters), _meta(), frames=[[frames[0]], [], [frames[2]]], outdir=tmp_path)
     html = out.read_text(encoding="utf-8")
 
     assert "f1.jpg" in html

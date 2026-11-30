@@ -81,8 +81,7 @@ def _render_header(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _render_chapter(chapter: dict, idx: int,
-                    frames: list[Path | None] | None) -> str:
+def _render_chapter(chapter: dict, idx: int) -> str:
     title = _escape_md(str(chapter.get("title", "") or ""))
     timerange = fmt_range(
         float(chapter.get("start", 0) or 0),
@@ -101,20 +100,14 @@ def _render_chapter(chapter: dict, idx: int,
         if en:
             lines.extend(["", f"**English** — {en}"])
 
-    if frames and idx <= len(frames):
-        frame = frames[idx - 1]
-        if frame is not None:
-            p = Path(frame)
-            lines.extend(["", f"![{title}](frames/{p.name})"])
-
     lines.append("")
     lines.append("---")
     return "\n".join(lines)
 
 
 def render_markdown(summary: dict, meta: dict,
-                    frames: list[Path | None] | None = None,
-                    outdir: Path | None = None) -> Path:
+                    outdir: Path | None = None,
+                    out_path: Path | None = None) -> Path:
     """輸出 {video_id}-{slug}.md，回傳寫入路徑。"""
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
@@ -124,31 +117,25 @@ def render_markdown(summary: dict, meta: dict,
     slug = slugify(title) or "untitled"
 
     out_dir = Path(outdir) if outdir is not None else Path.cwd()
-    chapters = list(summary.get("chapters", []) or [])
 
-    # 不過濾 None：位置代表章節，過濾會錯位。抽幀失敗的章節由下游跳過。
-    chapter_frames: list | None = None
-    if frames:
-        chapter_frames = [Path(p) if p is not None else None for p in frames]
+    chapters = list(summary.get("chapters", []) or [])
 
     parts: list[str] = [_render_header(meta, summary)]
     for i, ch in enumerate(chapters, 1):
-        parts.append(_render_chapter(dict(ch), i, chapter_frames))
+        parts.append(_render_chapter(dict(ch), i))
 
-    if frames and chapter_frames is None:
-        tail: list[str] = ["", "## 畫面截圖"]
-        for p in frames:
-            if p is None:          # extraction failed at this position
-                continue
-            fp = Path(p)
-            tail.append(f"![{fp.name}](frames/{fp.name})")
-        parts.append("\n".join(tail))
 
     body = "\n".join(parts)
     if not body.endswith("\n"):
         body += "\n"
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{video_id}-{slug}.md"
-    out_path.write_text(body, encoding="utf-8")
-    return out_path
+    if out_path is not None:
+        final_out = Path(out_path)
+    else:
+        final_out = out_dir / f"{video_id}-{slug}.md"
+    # out_path 可能指向一個還不存在的子目錄（finish_pipeline 覆蓋舊檔時）；
+    # 不建就會 FileNotFoundError。
+    final_out.parent.mkdir(parents=True, exist_ok=True)
+    final_out.write_text(body, encoding="utf-8")
+    return final_out

@@ -173,7 +173,7 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 
 
 def _build_html(summary: Mapping, meta: Mapping,
-                frames: Sequence | None = None) -> str:
+                frames: Sequence[Sequence[Path]] | None = None) -> str:
     chapters = list(summary.get("chapters", []) or [])
     chapter_count = len(chapters)
 
@@ -182,10 +182,13 @@ def _build_html(summary: Mapping, meta: Mapping,
     cover_meta["chapter_count"] = chapter_count
     cover_meta["provenance_label"] = _PROVENANCE_LABELS.get(prov, prov)
 
-    # 同 render_md：保留位置，None 表示該章抽幀失敗。
-    chapter_frames: list | None = None
+    # 外層是章節，內層是該章的圖。
+    chapter_frames: list[list[Path]] | None = None
     if frames:
-        chapter_frames = [Path(p) if p is not None else None for p in frames]
+        chapter_frames = [
+            [Path(x) for x in group if x is not None]
+            for group in frames
+        ]
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -193,15 +196,15 @@ def _build_html(summary: Mapping, meta: Mapping,
         f"<style>{_CSS}</style>",
         "</head><body>",
     ]
-    parts.append(_render_cover(cover_meta,
-                               chapter_frames[0] if chapter_frames else None))
+    _first = next((g[0] for g in (chapter_frames or []) if g), None)
+    parts.append(_render_cover(cover_meta, _first))
     parts.append(_render_toc(chapters))
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
         if chapter_frames and i < len(chapter_frames):
-            f = chapter_frames[i]
-            if f is not None:
-                ch2["frame"] = str(f)
+            group = chapter_frames[i]
+            if group:
+                ch2["frame"] = str(group[0])
         parts.append(_render_chapter_pair(ch2))
     parts.append("</body></html>")
     return "\n".join(parts)
@@ -210,7 +213,7 @@ def _build_html(summary: Mapping, meta: Mapping,
 # ── Seam 1：render_pdf ────────────────────────────────────
 
 def render_pdf(summary: Mapping, meta: Mapping,
-               frames: Sequence | None = None,
+               frames: Sequence[Sequence[Path]] | None = None,
                outdir: str | Path | None = None) -> Path:
     """產出 PDF 並回傳絕對路徑。"""
     if not meta.get("id"):
