@@ -7,6 +7,7 @@ from pathlib import Path
 
 from .summarize import _provenance_warning
 from .render_common import fmt_range, fmt_time, is_chinese_chapter, slugify
+from .local_guard import _safe_write_path
 
 
 from .errors import RenderError
@@ -116,7 +117,10 @@ def render_markdown(summary: dict, meta: dict,
                     outdir: Path | None = None,
                     out_path: Path | None = None,
                     chapter_descriptions: list[list[str]] | None = None) -> Path:
-    """輸出 {video_id}-{slug}.md，回傳寫入路徑。"""
+    """輸出 {video_id}-{slug}.md，回傳寫入路徑。
+
+    out_path 若指定，解析後必須仍在 outdir 之內，否則拒絕寫入（工單安全-1）。
+    """
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
 
@@ -145,6 +149,8 @@ def render_markdown(summary: dict, meta: dict,
         final_out = Path(out_path)
     else:
         final_out = out_dir / f"{video_id}-{slug}.md"
+    # 寫入前拒絕 symlink，並確認解析後仍在 out_dir 內（工單安全-1）。
+    final_out = _safe_write_path(final_out, root=out_dir)
     # out_path 可能指向一個還不存在的子目錄（finish_pipeline 覆蓋舊檔時）；
     # 不建就會 FileNotFoundError。
     final_out.parent.mkdir(parents=True, exist_ok=True)

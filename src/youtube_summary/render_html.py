@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .errors import RenderError
 from .render_common import frame_src, fmt_time, is_chinese_chapter
+from .local_guard import _safe_write_path
 _ESCAPE_MAP = {
     "&": "&amp;",
     "<": "&lt;",
@@ -225,6 +226,7 @@ def render_html(summary: dict, meta: dict,
     html = "\n".join(html_parts)
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{video_id}.html"
+    # 寫入前拒絕 symlink，並確認解析後仍在 out_dir 內（工單安全-1）。
+    out_path = _safe_write_path(out_dir / f"{video_id}.html", root=out_dir)
     out_path.write_text(html, encoding="utf-8")
     return out_path

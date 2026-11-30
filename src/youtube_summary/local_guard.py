@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 import os
+import shutil
+from pathlib import Path
 from urllib.parse import urlparse
+
+from .errors import FetchError
 
 __all__ = ["check_local_only", "enforce_local_only"]
 
@@ -118,6 +122,63 @@ def _output_dir_is_allowed(output_dir: str) -> bool:
         if real_output.startswith(real_allowed + os.sep):
             return True
     return False
+
+
+def _safe_write_path(p: Path | str, root: Path | str) -> Path:
+    """寫入前的 symlink 與越界檢查（工單安全-1）。回傳未解析的 p。
+
+    呼叫端必須寫入回傳值，不可改寫 resolve() 的結果：resolve() 會跟隨 symlink，
+    拿它決定寫入位置，就等於讓 symlink 替你選目標。
+
+    1. p 本身是 symlink（含懸空 symlink）→ 拒絕。
+    2. p 解析後必須仍在 root 解析後的目錄之內，否則拒絕（擋父目錄 symlink 越界）。
+       root 本身是 symlink 不拒絕：解析後在白名單內就是合法用法（工單 A5）。
+
+    白名單由 main() 對 root 以 _output_dir_is_allowed 驗過（realpath 比對）。
+    落在 root 之內就落在白名單之內，所以這裡不逐檔重驗全域白名單。
+    直接呼叫 renderer 的測試用的是 tmp_path，不在全域白名單內，逐檔重驗會讓這些測試失敗。
+    """
+    path = Path(p)
+    if path.is_symlink():
+        raise FetchError("symlink_escape", f"{path} 是 symlink，拒絕寫入")
+    real_root = Path(root).resolve()
+    real_target = path.resolve()
+    if not real_target.is_relative_to(real_root):
+        raise FetchError(
+            "symlink_escape",
+            f"{path} 解析後為 {real_target}，不在輸出目錄 {real_root} 之內，拒絕寫入",
+        )
+    return path
+
+
+def safe_rmtree_within(path: Path | str, root: Path | str) -> int:
+    """只在 path 嚴格位於 root 之下、且 path 到 root 之間沒有任何 symlink 時才刪除。
+
+    回傳 1 表示已嘗試刪除（ignore_errors=True，失敗也回 1，與原行為一致），0 表示略過。root 本身不檢查：outdir 是 symlink 且解析後在白名單內，
+    屬於合法用法（工單 A5），清理照常進行。
+
+    安全-1 追加：main() 的 finally 會清 out/.tmp/<vid>。只看最後一層 is_symlink() 不夠：
+    .tmp 是 symlink 時，<vid> 本身不是 symlink，rmtree 會跟著進到外部目錄刪資料。
+    所以逐層檢查 path 到 root 之間的每一層，再確認解析後仍在 root 之內。
+    """
+    target, base = Path(path), Path(root)
+    if target == base:
+        return 0  # 絕不刪 root 本身
+    cur = target
+    while cur != base and cur != cur.parent:
+        if cur.is_symlink():
+            return 0
+        cur = cur.parent
+    if cur != base:
+        return 0  # target 不在 root 之下
+    try:
+        target.resolve().relative_to(base.resolve())
+    except ValueError:
+        return 0  # 含 .. 等，解析後跑到 root 之外
+    if not target.is_dir():
+        return 0  # 不存在，或不是目錄
+    shutil.rmtree(target, ignore_errors=True)
+    return 1
 
 
 def _check_fallbacks(config: dict, violations: list[str]) -> None:

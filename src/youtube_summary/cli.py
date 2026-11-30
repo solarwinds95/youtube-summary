@@ -13,7 +13,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from .local_guard import enforce_local_only
+from .local_guard import _safe_write_path, enforce_local_only, safe_rmtree_within
 
 
 from .errors import CLIError
@@ -106,8 +106,14 @@ def _check_disk_space(path: Path, required_mb: int = _REQUIRED_MB) -> None:
 
 
 def _sweep_stale_tmp(output_dir: Path, max_age_hours: float = _STALE_TMP_HOURS) -> int:
-    """刪掉 outdir/.tmp/ 下超過 max_age_hours 的子目錄，回傳刪除數量。"""
+    """刪掉 outdir/.tmp/ 下超過 max_age_hours 的子目錄，回傳刪除數量。
+
+    .tmp 本身是 symlink 時整段跳過（工單安全-1 規則 2）。is_dir() 會跟隨 symlink，
+    之後的 iterdir() 會走進外部目錄，rmtree 就會刪掉外部目錄裡超過 max_age_hours 的子目錄。
+    """
     tmp_root = output_dir / ".tmp"
+    if tmp_root.is_symlink():
+        return 0
     if not tmp_root.is_dir():
         return 0
     cutoff = time.time() - max_age_hours * 3600
@@ -173,7 +179,12 @@ def check_duration(duration_sec: int, yes_flag: bool) -> None:
 
 
 def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> None:
-    """append 一行 JSON 到 <outdir>/failures.jsonl。"""
+    """append 一行 JSON 到 <outdir>/failures.jsonl。
+
+    failures.jsonl 是一直 append 的檔案，也是工單安全-1 點名的 symlink 穿越目標。
+    先預檢（_safe_write_path），再以 O_NOFOLLOW 開檔：預檢與開檔之間若被換成
+    symlink，open 會直接失敗，不會跟進到外部檔案。
+    """
     outdir = Path(outdir)
     outdir.mkdir(parents=True, exist_ok=True)
     entry = {
@@ -183,7 +194,10 @@ def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> No
         "kind": kind,
         "timestamp": datetime.now(timezone.utc).isoformat(),
     }
-    with (outdir / "failures.jsonl").open("a", encoding="utf-8") as f:
+    path = _safe_write_path(outdir / "failures.jsonl", root=outdir)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o644)
+    with os.fdopen(fd, "a", encoding="utf-8") as f:
         f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
@@ -495,7 +509,8 @@ def main(argv=None) -> int:
     finally:
         # 層 2：清理 tmp dir（除非 --keep-temp）。frames 分支也走這裡。
         if not keep_temp:
-            shutil.rmtree(tmp_root, ignore_errors=True)
+            # 安全-1 追加：清理路徑上任一層是 symlink 就不刪（見 safe_rmtree_within）。
+            safe_rmtree_within(tmp_root, output_dir)
 
     # 層 5：保留時印出大小
     if keep_temp and tmp_root.exists():

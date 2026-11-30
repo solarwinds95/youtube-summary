@@ -15,6 +15,7 @@ from weasyprint import HTML
 
 from .errors import PDFError
 from .render_common import fmt_range, fmt_time, slugify
+from .local_guard import _safe_write_path
 
 
 
@@ -239,7 +240,10 @@ def render_pdf(summary: Mapping, meta: Mapping,
     video_id = str(meta["id"])
     title = meta.get("title", "untitled") or "untitled"
     slug = slugify(title)
-    out_path = (out_dir / f"{video_id}-{slug}.pdf").resolve()
+    # 寫入位置就是 out_dir 下的候選路徑，不用 .resolve() 決定：resolve() 會跟隨 symlink，
+    # 可能把 PDF 導到 out_dir 之外（工單安全-1 規則 3）。拒絕 symlink 與越界由
+    # _safe_write_path 負責，它回傳未解析的候選路徑。
+    out_path = _safe_write_path(out_dir / f"{video_id}-{slug}.pdf", root=out_dir).absolute()
 
     html_str = _build_html(summary, meta, frames,
                            chapter_descriptions=chapter_descriptions)
