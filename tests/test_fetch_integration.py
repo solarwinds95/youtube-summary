@@ -101,15 +101,19 @@ def test_fetch_audio_zoo_wav():
         assert audio_path.exists(), f"audio file should exist: {audio_path}"
 
         # Verify format with ffprobe
-        probe = subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-select_streams", "a:0",
-                "-show_entries", "stream=sample_rate,channels",
-                "-of", "csv=p=0", str(audio_path),
-            ],
-            capture_output=True, text=True,
-        )
+        try:
+            probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-select_streams", "a:0",
+                    "-show_entries", "stream=sample_rate,channels",
+                    "-of", "csv=p=0", str(audio_path),
+                ],
+                capture_output=True, text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("ffprobe 超過 120 秒未回應，可能已掛住")
         rate, channels = probe.stdout.strip().split(",")
         assert rate == "16000", f"expected 16000 Hz, got {rate}"
         assert channels == "1", f"expected 1 channel, got {channels}"
@@ -128,15 +132,19 @@ def test_fetch_video_zoo_480():
         assert video_path.exists(), f"video file should exist: {video_path}"
 
         # Verify height with ffprobe
-        probe = subprocess.run(
-            [
-                "ffprobe", "-v", "error",
-                "-select_streams", "v:0",
-                "-show_entries", "stream=height",
-                "-of", "csv=p=0", str(video_path),
-            ],
-            capture_output=True, text=True,
-        )
+        try:
+            probe = subprocess.run(
+                [
+                    "ffprobe", "-v", "error",
+                    "-select_streams", "v:0",
+                    "-show_entries", "stream=height",
+                    "-of", "csv=p=0", str(video_path),
+                ],
+                capture_output=True, text=True,
+                timeout=120,
+            )
+        except subprocess.TimeoutExpired:
+            pytest.fail("ffprobe 超過 120 秒未回應，可能已掛住")
         height = int(probe.stdout.strip())
         assert height <= 480, f"expected height ≤ 480, got {height}"
 

@@ -397,7 +397,7 @@ def test_pdf_embeds_one_image_per_chapter(tmp_path):
     if _shutil.which("pdfimages") is None:
         pytest.skip("pdfimages 不在 PATH（poppler-utils），CI 有裝")
 
-    r = subprocess.run(["pdfimages", "-list", str(out)], capture_output=True, text=True)
+    r = subprocess.run(["pdfimages", "-list", str(out)], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, f"pdfimages 失敗：{r.stderr[:200]}"
 
     # 只算資料列：跳過標題列與 --- 分隔線。

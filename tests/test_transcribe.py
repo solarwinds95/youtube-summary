@@ -48,15 +48,23 @@ def test_real_transcription(tmp_path: Path) -> None:
 
     audio = tmp_path / "speech.wav"
     aiff = audio.with_suffix(".aiff")
-    subprocess.run(
-        ["say", "-v", "Meijia", "今天天氣很好", "-o", str(aiff)],
-        check=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1", str(audio)],
-        check=True,
-        capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["say", "-v", "Meijia", "今天天氣很好", "-o", str(aiff)],
+            check=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("say 超過 120 秒未回應，可能已掛住")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1", str(audio)],
+            check=True,
+            capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     rows = transcribe(audio, tmp_path)
     assert len(rows) >= 1
     assert all({"start", "end", "text"} <= set(r) for r in rows)
@@ -68,36 +76,52 @@ def test_real_transcription(tmp_path: Path) -> None:
 
 def _make_silent_wav(path: Path, seconds: int = 2) -> None:
     """產生純靜音 WAV（16 kHz mono PCM）。"""
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "anullsrc=r=16000:cl=mono", "-t", str(seconds),
-         "-c:a", "pcm_s16le", str(path)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "anullsrc=r=16000:cl=mono", "-t", str(seconds),
+             "-c:a", "pcm_s16le", str(path)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
 
 
 def _make_speech_wav(path: Path, seconds_text: str) -> None:
     """用 say 產中文語音並轉成 16 kHz mono WAV。"""
     aiff = path.with_suffix(".aiff")
-    subprocess.run(
-        ["say", "-v", "Meijia", seconds_text, "-o", str(aiff)],
-        check=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1",
-         str(path)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["say", "-v", "Meijia", seconds_text, "-o", str(aiff)],
+            check=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("say 超過 120 秒未回應，可能已掛住")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1",
+             str(path)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     aiff.unlink(missing_ok=True)
 
 
 def _make_loop_wav(path: Path, source_wav: Path, total_seconds: int) -> None:
     """把 source_wav loop 到 total_seconds 秒。"""
-    subprocess.run(
-        ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(source_wav),
-         "-t", str(total_seconds), "-c", "copy", str(path)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-stream_loop", "-1", "-i", str(source_wav),
+             "-t", str(total_seconds), "-c", "copy", str(path)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
 
 
 @pytest.mark.local_env
@@ -175,12 +199,16 @@ def test_silence_ratio_pure_silence(tmp_path: Path) -> None:
     from youtube_summary.transcribe import _silence_ratio
 
     wav = tmp_path / "silent.wav"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "anullsrc=r=16000:cl=mono", "-t", "2",
-         "-c:a", "pcm_s16le", str(wav)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "anullsrc=r=16000:cl=mono", "-t", "2",
+             "-c:a", "pcm_s16le", str(wav)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     assert _silence_ratio(wav) >= 0.95
 
 
@@ -194,16 +222,24 @@ def test_silence_ratio_speech_is_low(tmp_path: Path) -> None:
 
     aiff = tmp_path / "s.aiff"
     wav = tmp_path / "s.wav"
-    subprocess.run(
-        ["say", "-v", "Meijia", "今天天氣很好",
-         "-o", str(aiff)],
-        check=True, capture_output=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000",
-         "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["say", "-v", "Meijia", "今天天氣很好",
+             "-o", str(aiff)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("say 超過 120 秒未回應，可能已掛住")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000",
+             "-ac", "1", "-c:a", "pcm_s16le", str(wav)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     assert _silence_ratio(wav) < 0.9
 
 
@@ -237,12 +273,16 @@ def test_pure_silence_returns_empty(tmp_path: Path) -> None:
     from youtube_summary.transcribe import transcribe
 
     wav = tmp_path / "silent.wav"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "anullsrc=r=16000:cl=mono", "-t", "2",
-         "-c:a", "pcm_s16le", str(wav)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "anullsrc=r=16000:cl=mono", "-t", "2",
+             "-c:a", "pcm_s16le", str(wav)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     assert transcribe(wav, tmp_path) == []
 
 def test_no_audio_track_short_file_returns_empty(tmp_path):
@@ -251,12 +291,16 @@ def test_no_audio_track_short_file_returns_empty(tmp_path):
     from youtube_summary.transcribe import transcribe
 
     mp4 = tmp_path / "noaudio.mp4"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "color=c=black:s=320x240:d=2", "-c:v", "libx264",
-         str(mp4)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "color=c=black:s=320x240:d=2", "-c:v", "libx264",
+             str(mp4)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     assert transcribe(mp4, tmp_path) == []
 
 
@@ -266,11 +310,15 @@ def test_long_no_audio_track_returns_empty(tmp_path: Path) -> None:
     from youtube_summary.transcribe import transcribe
 
     mp4 = tmp_path / "noaudio_long.mp4"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=3",
-         "-c:v", "libx264", str(mp4)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i", "color=c=black:s=320x240:d=3",
+             "-c:v", "libx264", str(mp4)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     assert transcribe(mp4, tmp_path, segment_sec=1) == []
 
 # ── 突變殺手測試：每條都對應一處若被竄改會導致所有舊測試仍通過的盲點 ──
@@ -281,12 +329,16 @@ def test_is_silent_true_for_pure_silence(tmp_path: Path) -> None:
     from youtube_summary.transcribe import _is_silent
 
     wav = tmp_path / "silent.wav"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "anullsrc=r=16000:cl=mono", "-t", "2",
-         "-c:a", "pcm_s16le", str(wav)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "anullsrc=r=16000:cl=mono", "-t", "2",
+             "-c:a", "pcm_s16le", str(wav)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     assert _is_silent(wav) is True
 
 
@@ -305,12 +357,16 @@ def test_split_respects_segment_sec(tmp_path: Path) -> None:
     from youtube_summary.transcribe import _split, _duration_sec
 
     src = tmp_path / "long.wav"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "anullsrc=r=16000:cl=mono", "-t", "600",
-         "-c:a", "pcm_s16le", str(src)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "anullsrc=r=16000:cl=mono", "-t", "600",
+             "-c:a", "pcm_s16le", str(src)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     segs = _split(src, tmp_path, 300)
     assert len(segs) == 2, f"expected 2 segments, got {len(segs)}"
     for s in segs:
@@ -338,19 +394,27 @@ def test_pcm_wav_is_16k_mono(tmp_path: Path) -> None:
     from youtube_summary.transcribe import _ensure_pcm_wav
 
     src = tmp_path / "44k.wav"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "anullsrc=r=44100:cl=stereo", "-t", "1",
-         "-c:a", "pcm_s16le", str(src)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "anullsrc=r=44100:cl=stereo", "-t", "1",
+             "-c:a", "pcm_s16le", str(src)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     out = _ensure_pcm_wav(src, tmp_path)
-    probe = subprocess.run(
-        ["ffprobe", "-v", "error", "-select_streams", "a:0",
-         "-show_entries", "stream=sample_rate,channels", "-of", "csv=p=0",
-         str(out)],
-        capture_output=True, text=True,
-    )
+    try:
+        probe = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "a:0",
+             "-show_entries", "stream=sample_rate,channels", "-of", "csv=p=0",
+             str(out)],
+            capture_output=True, text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffprobe 超過 120 秒未回應，可能已掛住")
     assert probe.stdout.strip() == "16000,1", f"got {probe.stdout!r}"
 
 
@@ -364,12 +428,16 @@ def test_segments_have_no_overlapping_timestamps(tmp_path: Path) -> None:
     base = tmp_path / "say_4s.wav"
     _make_speech_wav(base, "今天天氣很好，我們去公園散步")
     src = tmp_path / "speech_long.wav"
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(base), "-filter_complex",
-         f"[0:a]aloop=loop=2:size=2e+09,atrim=0:{seg_sec * 3 + 2}[a]",
-         "-map", "[a]", "-ar", "16000", "-ac", "1", str(src)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(base), "-filter_complex",
+             f"[0:a]aloop=loop=2:size=2e+09,atrim=0:{seg_sec * 3 + 2}[a]",
+             "-map", "[a]", "-ar", "16000", "-ac", "1", str(src)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     rows = transcribe(src, tmp_path, segment_sec=seg_sec)
     starts = [r["start"] for r in rows]
     assert len(starts) >= 3, f"need >=3 rows, got {len(starts)}"
@@ -400,12 +468,16 @@ def test_ensure_pcm_wav_raises_no_audio_track_not_transcribe_error(tmp_path: Pat
     from youtube_summary.transcribe import _ensure_pcm_wav, NoAudioTrack
 
     mp4 = tmp_path / "noaudio.mp4"
-    subprocess.run(
-        ["ffmpeg", "-y", "-f", "lavfi", "-i",
-         "color=c=black:s=320x240:d=2", "-c:v", "libx264",
-         str(mp4)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-f", "lavfi", "-i",
+             "color=c=black:s=320x240:d=2", "-c:v", "libx264",
+             str(mp4)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     with pytest.raises(NoAudioTrack):
         _ensure_pcm_wav(mp4, tmp_path)
 
@@ -416,15 +488,23 @@ def test_transcribe_punct_normalized(tmp_path):
 
     audio = tmp_path / "speech.wav"
     aiff = audio.with_suffix(".aiff")
-    subprocess.run(
-        ["say", "-v", "Meijia", "很好,我們在公園", "-o", str(aiff)],
-        check=True,
-    )
-    subprocess.run(
-        ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1",
-         str(audio)],
-        check=True, capture_output=True,
-    )
+    try:
+        subprocess.run(
+            ["say", "-v", "Meijia", "很好,我們在公園", "-o", str(aiff)],
+            check=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("say 超過 120 秒未回應，可能已掛住")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", str(aiff), "-ar", "16000", "-ac", "1",
+             str(audio)],
+            check=True, capture_output=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     rows = transcribe(audio, tmp_path)
     assert len(rows) >= 1
     joined = " ".join(r["text"] for r in rows)

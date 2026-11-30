@@ -181,10 +181,14 @@ def test_render_pdf_extractable_text(tmp_path):
         frames=None,
         outdir=tmp_path,
     )
-    result = subprocess.run(
-        ["pdftotext", str(out), "-"],
-        capture_output=True, text=True,
-    )
+    try:
+        result = subprocess.run(
+            ["pdftotext", str(out), "-"],
+            capture_output=True, text=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("pdftotext 超過 120 秒未回應，可能已掛住")
     assert result.returncode == 0
     assert "你好，YouTube" in result.stdout
 
@@ -219,8 +223,11 @@ def test_toc_has_page_numbers(tmp_path: Path) -> None:
         {"index": i, "title": f"章節{i+1}", "start": i*100.0, "end": (i+1)*100.0,
          "text": "x", "zh": f"第{i+1}章摘要。", "en": None} for i in range(3)]}
     pdf = render_pdf(summary, meta, None, tmp_path)
-    out = subprocess.run(["pdftotext", "-layout", str(pdf), "-"],
-                          capture_output=True, text=True)
+    try:
+        out = subprocess.run(["pdftotext", "-layout", str(pdf), "-"],
+                              capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        pytest.fail("pdftotext 超過 120 秒未回應，可能已掛住")
     page2 = out.stdout.split("\f")[1]
     for title in ("章節1", "章節2", "章節3"):
         idx = page2.find(title)

@@ -172,7 +172,10 @@ def test_video(tmp_path_factory):
         "ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=5:size=640x480",
         "-pix_fmt", "yuv420p", str(video_path), "-y",
     ]
-    subprocess.run(cmd, capture_output=True, check=True)
+    try:
+        subprocess.run(cmd, capture_output=True, check=True, timeout=120)
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
     return video_path
 
 
@@ -292,11 +295,15 @@ def test_frame_scale_caps_extreme_portrait(tmp_path):
         pytest.skip("ffmpeg 不可用")
 
     video = tmp_path / "portrait.mp4"
-    subprocess.run(
-        ["ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=2:size=1080x2520:rate=1",
-         "-pix_fmt", "yuv420p", str(video), "-y"],
-        capture_output=True, check=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=2:size=1080x2520:rate=1",
+             "-pix_fmt", "yuv420p", str(video), "-y"],
+            capture_output=True, check=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
 
     frames = extract_frames(video, [1.0], tmp_path / "out")
     assert frames and frames[0] is not None
@@ -320,11 +327,15 @@ def test_frame_scale_does_not_upscale_small_video(tmp_path):
         pytest.skip("ffmpeg 不可用")
 
     video = tmp_path / "small.mp4"
-    subprocess.run(
-        ["ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x480:rate=1",
-         "-pix_fmt", "yuv420p", str(video), "-y"],
-        capture_output=True, check=True,
-    )
+    try:
+        subprocess.run(
+            ["ffmpeg", "-f", "lavfi", "-i", "testsrc=duration=2:size=640x480:rate=1",
+             "-pix_fmt", "yuv420p", str(video), "-y"],
+            capture_output=True, check=True,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("ffmpeg 超過 120 秒未回應，可能已掛住")
 
     frames = extract_frames(video, [1.0], tmp_path / "out2")
     w, h = Image.open(frames[0]).size
