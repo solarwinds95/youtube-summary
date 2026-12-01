@@ -305,12 +305,16 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 # (AI 工具實際應用 vs AI 工具的實際應用), which does not affect downstream
 # stages because they key on index and start.
 _CHAPTER_TEMPERATURE = 0.1
+# 整份逐字稿會傳給 LLM，Nemotron 是推理模型（思考也算進 max_tokens），
+# 4000 不夠會被截斷成空 content。summarize.py 的短 prompt 仍用 DEFAULT_MAX_TOKENS=4000，
+# 所以這裡獨立定義，不碰 llm.DEFAULT_MAX_TOKENS。
+_CHAPTER_MAX_TOKENS = 10000
 
 
 def _default_llm_call(prompt: str) -> str:
     """Real LLM call via the shared client, tuned for determinism."""
     try:
-        return llm.chat(prompt, temperature=_CHAPTER_TEMPERATURE)
+        return llm.chat(prompt, temperature=_CHAPTER_TEMPERATURE, max_tokens=_CHAPTER_MAX_TOKENS)
     except llm.LLMError as exc:
         raise ChapterError(str(exc)) from exc
 
