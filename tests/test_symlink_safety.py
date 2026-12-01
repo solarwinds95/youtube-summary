@@ -140,10 +140,12 @@ def test_a4_md_and_html_symlink_is_refused(tmp_path):
         assert target.read_text(encoding="utf-8") == "KEEP"
 
 
-def test_a5_symlinked_outdir_inside_whitelist_is_allowed(tmp_path, monkeypatch):
-    """A5（邊界）：outdir 本身是 symlink，解析後在白名單內 → 必須允許。
+def test_a5_symlinked_outdir_is_rejected(tmp_path, monkeypatch):
+    """A5（已反轉，2026-12-01）：outdir 本身是 symlink → 拒絕。
 
-    防 symlink 不能變成禁止正當用法。白名單判定沿用 realpath，不改。
+    原本這條斷言「解析後在白名單內就允許」。SEC-05 撤銷了那個例外
+    （使用者要求「不許用 symlink」，不是「遇到時拒絕」），
+    所以 realpath 落在白名單內也不再接受。
     """
     allowed = tmp_path / "allowed_root"
     real_out = allowed / "real_out"
@@ -154,11 +156,13 @@ def test_a5_symlinked_outdir_inside_whitelist_is_allowed(tmp_path, monkeypatch):
 
     config = {"providers": [{"baseUrl": "http://127.0.0.1:1234/v1"}],
               "model": {"fallbacks": []}}
-    assert local_guard.check_local_only(config, str(link)) == []
-
-    render_markdown(_summary(), _meta(), outdir=link)
+    violations = local_guard.check_local_only(config, str(link))
+    assert violations, "symlink 的 outdir 應被拒絕"
+    # 真目錄仍可用（正對照，防修過頭）
+    assert local_guard.check_local_only(config, str(real_out)) == []
+    render_markdown(_summary(), _meta(), outdir=real_out)
     written = real_out / f"{VID}-{SLUG}.md"
-    assert written.exists(), "合法的 symlink outdir 被擋下，寫不進去"
+    assert written.exists(), "真目錄應該寫得進去"
     assert "甲" in written.read_text(encoding="utf-8")
 
 
@@ -403,7 +407,12 @@ def test_a11_normal_cleanup_still_removes_tmp(tmp_path, monkeypatch):
     link.symlink_to(real, target_is_directory=True)
     with pytest.raises(SystemExit) as exc:
         _run_main(link, monkeypatch, base)
-    assert "symlink" in str(exc.value)
+    # 拒絕訊息可能來自兩道防線（islink 檢查或 realpath 白名單），
+    # 兩者都是「拒絕」，不必限定字詞。
+    msg = str(exc.value)
+    assert "not in allowed output dirs" in msg or "symlink" in msg, (
+        f"應說明拒絕原因，得: {msg}"
+    )
     assert (real / ".tmp" / VID).exists(), "被拒絕時不該動到目標"
 
 

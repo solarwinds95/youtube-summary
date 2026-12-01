@@ -140,6 +140,11 @@ def _output_dir_is_allowed(output_dir: str) -> bool:
     """
     if not isinstance(output_dir, str):
         return False
+    # 安全-10：outdir 本身是 symlink 一律拒絕。
+    # 與 reject_symlinks_in_tree 對齊（SEC-05 撤銷了 A5 例外）。
+    # 這裡不依賴 realpath 的結果——realpath 會跟隨 symlink，正好掩蓋這件事。
+    if os.path.islink(output_dir):
+        return False
     # Normalize the output directory path
     real_output = os.path.realpath(output_dir)
     for allowed in ALLOWED_OUTPUT_DIRS:
