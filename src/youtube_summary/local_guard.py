@@ -90,6 +90,31 @@ def _parse_url(url: str):
     return parsed
 
 
+def _normalize_host_for_allowlist(hostname: str) -> str:
+    """把 host 正規化成白名單裡的形式。
+
+    IPv4-mapped IPv6（``::ffff:192.168.88.3``）代表同一個位址，
+    但字面值不同。llm.assert_local 已經做過這個正規化
+    （llm.py:51-52），local_guard 原本沒有，所以同一個端點
+    在兩邊得到相反結果：``[::ffff:192.168.88.3]`` 被 llm 放行、
+    被這裡拒絕。同一個位址不該有兩種答案。
+
+    無法解析時原樣回傳小寫，交由白名單比對決定。
+    """
+    import ipaddress
+
+    lowered = hostname.lower()
+    # 去掉方括號（urlparse 對 [::1] 有時保留）
+    bare = lowered.strip("[]")
+    try:
+        addr = ipaddress.ip_address(bare)
+    except ValueError:
+        return lowered
+    if isinstance(addr, ipaddress.IPv6Address) and addr.ipv4_mapped is not None:
+        return str(addr.ipv4_mapped)
+    return str(addr)
+
+
 def _endpoint_is_local(url: str) -> bool:
     """Return True only when the URL's host is on the effective allowlist (llm._allowed_hosts)."""
     try:
@@ -104,7 +129,7 @@ def _endpoint_is_local(url: str) -> bool:
     if hostname is None:
         # Fail-safe: cannot determine the host, do not let it pass silently.
         return False
-    return hostname.lower() in _llm._allowed_hosts()
+    return _normalize_host_for_allowlist(hostname) in _llm._allowed_hosts()
 
 
 def _output_dir_is_allowed(output_dir: str) -> bool:
