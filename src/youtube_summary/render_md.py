@@ -148,7 +148,7 @@ def render_markdown(summary: dict, meta: dict,
     if out_path is not None:
         final_out = Path(out_path)
     else:
-        final_out = out_dir / f"{video_id}-{slug}.md"
+        final_out = out_dir / f"{slug}.md"
     # 寫入前拒絕 symlink，並確認解析後仍在 out_dir 內（工單安全-1）。
     final_out = _safe_write_path(final_out, root=out_dir)
     # out_path 可能指向一個還不存在的子目錄（finish_pipeline 覆蓋舊檔時）；

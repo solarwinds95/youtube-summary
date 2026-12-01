@@ -113,7 +113,7 @@ def test_a3_pdf_symlink_is_refused(tmp_path):
     目標分兩種：在 outdir 內（只有 symlink 檢查擋得住，因為解析後仍在 outdir 內），
     以及在外部（實際攻擊情境）。兩種都必須拒絕。
     """
-    name = f"{VID}-{SLUG}.pdf"
+    name = f"{SLUG}.pdf"
     for inside in (True, False):
         outdir, target = _symlink_case(tmp_path / f"a3-{inside}", name, inside)
         with pytest.raises(FetchError) as info:
@@ -126,14 +126,14 @@ def test_a4_md_and_html_symlink_is_refused(tmp_path):
     """A4：outdir/xxx.md 與 outdir/xxx.html 是 symlink → 拒絕，目標內容不變。"""
     for inside in (True, False):
         outdir, target = _symlink_case(tmp_path / f"a4-md-{inside}",
-                                       f"{VID}-{SLUG}.md", inside)
+                                       f"{SLUG}.md", inside)
         with pytest.raises(FetchError) as info:
             render_markdown(_summary(), _meta(), outdir=outdir)
         assert info.value.kind == "symlink_escape"
         assert target.read_text(encoding="utf-8") == "KEEP"
 
         outdir, target = _symlink_case(tmp_path / f"a4-html-{inside}",
-                                       f"{VID}.html", inside)
+                                       f"{SLUG}.html", inside)
         with pytest.raises(FetchError) as info:
             render_html(_summary(), _meta(), outdir=outdir)
         assert info.value.kind == "symlink_escape"
@@ -161,7 +161,7 @@ def test_a5_symlinked_outdir_is_rejected(tmp_path, monkeypatch):
     # 真目錄仍可用（正對照，防修過頭）
     assert local_guard.check_local_only(config, str(real_out)) == []
     render_markdown(_summary(), _meta(), outdir=real_out)
-    written = real_out / f"{VID}-{SLUG}.md"
+    written = real_out / f"{SLUG}.md"
     assert written.exists(), "真目錄應該寫得進去"
     assert "甲" in written.read_text(encoding="utf-8")
 
@@ -170,11 +170,11 @@ def test_a6_normal_paths_write_successfully(tmp_path):
     """A6（正對照）：一般路徑寫入成功：md、html、pdf、failures.jsonl。"""
     outdir = tmp_path / "normal"
     md = render_markdown(_summary(), _meta(), outdir=outdir)
-    assert md == outdir / f"{VID}-{SLUG}.md"
+    assert md == outdir / f"{SLUG}.md"
     assert "甲" in md.read_text(encoding="utf-8")
 
     html = render_html(_summary(), _meta(), outdir=outdir)
-    assert html == outdir / f"{VID}.html"
+    assert html == outdir / f"{SLUG}.html"
     assert "甲" in html.read_text(encoding="utf-8")
 
     pdf = render_pdf(_summary(), _meta(), outdir=outdir)
@@ -225,7 +225,7 @@ def test_t1_md_target_symlink_after_check_eloop(tmp_path, monkeypatch):
     """T1: md 目標在檢查後被換成 symlink -> ELOOP, 外部檔不變。"""
     outdir = tmp_path / "out"
     outdir.mkdir()
-    md_path = outdir / f"{VID}-{SLUG}.md"
+    md_path = outdir / f"{SLUG}.md"
     victim = tmp_path / "outside" / "victim.txt"
     victim.parent.mkdir()
     victim.write_text("victim-original\n", encoding="utf-8")
@@ -253,7 +253,7 @@ def test_t2_html_target_symlink_after_check_eloop(tmp_path, monkeypatch):
     victim.parent.mkdir()
     victim.write_text("victim-original\n", encoding="utf-8")
 
-    html_path = outdir / f"{VID}.html"
+    html_path = outdir / f"{SLUG}.html"
     html_path.write_text("original\n", encoding="utf-8")
     html_path.unlink()
     html_path.symlink_to(victim)
@@ -272,7 +272,7 @@ def test_t3_pdf_target_symlink_replaced_not_written(tmp_path, monkeypatch):
     """T3: pdf 目標在檢查後被換成 symlink -> os.replace 換掉連結本身, 外部檔不變。"""
     outdir = tmp_path / "out"
     outdir.mkdir()
-    pdf_path = outdir / f"{VID}-{SLUG}.pdf"
+    pdf_path = outdir / f"{SLUG}.pdf"
     victim = tmp_path / "outside" / "victim.txt"
     victim.parent.mkdir()
     victim.write_text("victim-original\n", encoding="utf-8")

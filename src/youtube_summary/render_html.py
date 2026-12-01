@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
-from .render_common import frame_src, fmt_time, is_chinese_chapter
+from .render_common import frame_src, fmt_time, is_chinese_chapter, slugify
 from .local_guard import _safe_write_path, _write_no_follow
 _ESCAPE_MAP = {
     "&": "&amp;",
@@ -183,6 +183,9 @@ def render_html(summary: dict, meta: dict,
 
     video_id = str(meta["id"])
     lang = str(meta.get("lang", "zh-Hant") or "zh-Hant")
+    # 檔名用標題 slug，與 md/pdf 一致；三種格式同一個資料夾、同一個檔名主體。
+    title = meta.get("title", "untitled") or "untitled"
+    slug = slugify(title) or "untitled"
     out_dir = Path(outdir) if outdir is not None else Path.cwd()
 
     head = _build_head(meta, summary)
@@ -227,7 +230,7 @@ def render_html(summary: dict, meta: dict,
 
     out_dir.mkdir(parents=True, exist_ok=True)
     # 寫入前拒絕 symlink，並確認解析後仍在 out_dir 內（工單安全-1）。
-    out_path = _safe_write_path(out_dir / f"{video_id}.html", root=out_dir)
+    out_path = _safe_write_path(out_dir / f"{slug}.html", root=out_dir)
     # O_NOFOLLOW：若檢查後路徑被換成 symlink，open 直接 ELOOP。
     _write_no_follow(out_path, html)
     return out_path

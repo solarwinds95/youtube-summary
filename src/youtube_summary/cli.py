@@ -144,30 +144,31 @@ _OUTPUT_PATTERNS = {
 
 
 def make_output_dir(base_dir, meta: dict) -> str:
-    """回傳這支影片的成果資料夾：<base>/<年>/<月>/<日>/<id>-<slug>。
+    """回傳這次跑的成果資料夾：<base>/<yyyymmdd>_<hhmmss>_<slug>。
 
-    以「跑的時間」決定日期，不是影片發布日：同一天跑同一支影片會落在同一夾，
-    隔天再跑就是新的一份，不覆蓋舊成果。
+    時間戳取「跑的當下」，不是影片發布日。到秒為止，因為同一支影片可能在
+    一分鐘內跑第二次（改參數重跑），分鐘會撞名而互相覆蓋。
 
     目錄到這裡只組路徑、不建立；真正建夾由 renderer 的 _safe_mkdir 負責，
     它會拒絕 symlink 與逃出 root 的路徑（工單安全-1／安全-4）。
     """
     now = datetime.now()
-    video_id = str(meta["id"])
     title = meta.get("title", "untitled") or "untitled"
     slug = slugify(title) or "untitled"
-    return str(
-        Path(base_dir)
-        / f"{now.year:04d}" / f"{now.month:02d}" / f"{now.day:02d}"
-        / f"{video_id}-{slug}"
-    )
+    stamp = f"{now.year:04d}{now.month:02d}{now.day:02d}_{now.hour:02d}{now.minute:02d}{now.second:02d}"
+    return str(Path(base_dir) / f"{stamp}_{slug}")
 
 
 def check_existing(outdir, video_id: str, formats: list[str],
                    ) -> tuple[dict[str, Path], list[str]]:
-    """逐格式檢查 outdir 已有哪些產出。回 (found, missing)。
+    """檢查 outdir 底下是否已有這支影片的產出。回 (found, missing)。
 
-    found：{格式: 既有路徑}；同格式多個時取排序後第一個。
+    成果資料夾帶秒級時間戳（<base>/<yyyymmdd>_<hhmmss>_<slug>/），每次跑都是
+    新的夾，所以這裡不再有「跳過已完成的影片」的意思 —— 每次呼叫都該重新產出。
+    保留函式與回傳形狀是因為 main() 的補產分支需要 found["md"] 來反推資料夾；
+    那個分支現在只在同一次呼叫內使用，不會跨次誤認。
+
+    found：{格式: 既有路徑}；同格式多個時取排序最後一個（最新的一份）。
     missing：尚未產出的格式，保持 formats 的順序。目錄不存在 → 全部缺。
     """
     outdir = Path(outdir)
@@ -175,8 +176,7 @@ def check_existing(outdir, video_id: str, formats: list[str],
     missing: list[str] = []
     for fmt in formats:
         pattern = _OUTPUT_PATTERNS[fmt].format(vid=video_id)
-        # 成果現在放在 <base>/<年>/<月>/<日>/<id>-<slug>/ 底下，所以要遞迴找。
-        # 同一支影片可能被跑過多次（不同日期），取排序最後一個＝最新的一份。
+        # 資料夾是 <base>/<時間戳>_<slug>/，所以要遞迴找。
         matches = sorted(outdir.rglob(pattern)) if outdir.is_dir() else []
         if matches:
             found[fmt] = matches[-1]
@@ -456,12 +456,17 @@ def main(argv=None) -> int:
     # Path.home()) is what keeps a bare `youtube-summary <url>` from being
     # rejected by enforce_local_only later in main() -- the guard permits
     # writes only inside those roots, so the default has to be one of them.
+    #
+    # 最後一段 "/output" 不是裝飾：這個工具現在可能就住在上一層
+    # （ai_workspace/youtube_summary/yt_summary/），而啟動時會掃 base_dir 底下
+    # 有沒有 symlink。少了這一層，掃描會走進自己的 .venv/bin/python3（那是
+    # 正常的 venv symlink），於是每次都拒絕啟動。成果與程式碼分開放。
     from .local_guard import ALLOWED_OUTPUT_DIRS
 
     base_dir = (
         args.output
         or os.environ.get("YT_OUTPUT_DIR")
-        or str(Path(ALLOWED_OUTPUT_DIRS[0]) / "youtube_summary")
+        or str(Path(ALLOWED_OUTPUT_DIRS[0]) / "youtube_summary" / "output")
     )
 
     # enforce_local_only 不可包在 try/except Exception 裡，

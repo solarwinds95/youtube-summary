@@ -720,6 +720,49 @@ def test_run_pipeline_writes_outputs_to_out_dir(monkeypatch, tmp_path):
     assert seen["outdir"].resolve() == out_dir.resolve(), f"render 收到 {seen['outdir']}"
 
 
+def test_make_output_dir_is_timestamped_and_titled(tmp_path):
+    """資料夾必須是 <yyyymmdd>_<hhmmss>_<slug>。
+
+    守三個突變：
+      - 拿掉時間只剩日期（同一天第二次跑會覆蓋）→ 秒數那 6 位數字對不上
+      - 拿掉 slug（不同影片撞同一個資料夾）→ 結尾不是標題
+      - 日期格式改成 2026/12/01 那種多層 → 名稱長度與底線數對不上
+    """
+    d = cli.make_output_dir(tmp_path, {"id": "abc12345678", "title": "你好，世界"})
+    name = Path(d).name
+
+    date_part, time_part, slug = name.split("_", 2)
+    assert len(date_part) == 8 and date_part.isdigit(), f"日期不是 8 位數字：{name}"
+    assert len(time_part) == 6 and time_part.isdigit(), f"時間不是 6 位數字：{name}"
+    assert slug == "你好-世界", f"結尾不是標題 slug：{name}"
+
+
+def test_make_output_dir_differs_between_seconds(tmp_path):
+    """同一支影片連跑兩次要落在不同資料夾，否則後跑的蓋掉先跑的。
+
+    守的突變：時間戳退化成只有日期 → 兩次回傳同一個路徑，必紅。
+    """
+    from unittest import mock
+    from datetime import datetime as real_dt
+
+    meta = {"id": "abc12345678", "title": "t"}
+    t1 = real_dt(2026, 12, 1, 10, 0, 0)
+    t2 = real_dt(2026, 12, 1, 10, 0, 1)
+
+    class FakeDT:
+        calls = [t1, t2]
+
+        @classmethod
+        def now(cls):
+            return cls.calls.pop(0)
+
+    with mock.patch.object(cli, "datetime", FakeDT):
+        first = cli.make_output_dir(tmp_path, meta)
+        second = cli.make_output_dir(tmp_path, meta)
+
+    assert first != second, f"兩次跑落到同一個資料夾：{first}"
+
+
 def test_check_existing_finds_output_under_dated_dir(tmp_path):
     """成果在 <base>/<年>/<月>/<日>/<id>-<slug>/ 底下，check_existing 必須找得到。
 
@@ -798,12 +841,12 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
 
     code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
     assert code == 0
-    expected = cli.make_output_dir(
-        tmp_path, {"id": "dQw4w9WgXcQ", "title": "Rick Astley - Never Gonna Give You Up (Official Video)"}
-    )
-    assert (Path(expected) / "x.md").exists(), f"產物不在 {expected}"
-    # <base>/<年>/<月>/<日>/<id>-<slug>/x.md → 往上四層回到 base
-    assert Path(expected).parent.parent.parent.parent == tmp_path
+    # <base>/<yyyymmdd>_<hhmmss>_<slug>/x.md → 往上兩層回到 base
+    matches = list(tmp_path.glob("20*_*_x/x.md")) or list(tmp_path.glob("*/*.md"))
+    assert matches, f"找不到產物，base 底下: {[p.name for p in tmp_path.iterdir()]}"
+    produced = matches[0]
+    assert produced.parent.parent == tmp_path, f"產物不在 base 的下一層: {produced}"
+    assert produced.parent.name[:8].isdigit(), f"資料夾應以日期開頭: {produced.parent.name}"
 
 
 

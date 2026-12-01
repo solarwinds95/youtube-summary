@@ -183,7 +183,7 @@ def test_manual_provenance_no_warning(tmp_path):
     )
     content = out.read_text(encoding="utf-8")
     assert "⚠️" not in content
-    assert out.name == f"{'vid123'}-{slugify('你好，YouTube：測試 / 標題')}.md"
+    assert out.name == f"{slugify('你好，YouTube：測試 / 標題')}.md"
 
 
 def test_no_frames_none_no_image_links(tmp_path):

@@ -105,7 +105,7 @@ def test_render_markdown_defaults_to_title_name(tmp_path):
     meta = {"id": "vid1", "title": "My Title", "duration": 10.0,
             "webpage_url": "https://youtu.be/x", "uploader": "u"}
     out = render_markdown(summary, meta, outdir=tmp_path)
-    assert out.name.startswith("vid1-") and out.suffix == ".md"
+    assert out.name == "My-Title.md" and out.suffix == ".md"
     assert out.exists()
 
 
