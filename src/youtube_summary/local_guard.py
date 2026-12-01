@@ -179,6 +179,14 @@ def _safe_write_path(p: Path | str, root: Path | str) -> Path:
     return path
 
 
+
+def _write_no_follow(path: Path | str, text: str) -> None:
+    """寫入但不跟隨 symlink。open 本身就會拒絕：路徑若是 symlink，os.open 回 ELOOP。"""
+    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW, 0o644)
+    with os.fdopen(fd, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
 # 輸出樹裡不掃描的目錄（相對於輸出根）。
 # 這些是快照/備份區，不是本工具的產出；備份工具會在那裡建立 symlink
 # （例如 backup/openclaw-full/latest -> 某個時間戳目錄），那不是攻擊。

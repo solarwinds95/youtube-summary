@@ -6,6 +6,9 @@
 from __future__ import annotations
 
 import html
+import os
+import shutil
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import Mapping, Sequence
@@ -247,6 +250,12 @@ def render_pdf(summary: Mapping, meta: Mapping,
 
     html_str = _build_html(summary, meta, frames,
                            chapter_descriptions=chapter_descriptions)
-    HTML(string=html_str).write_pdf(str(out_path))
+    # WeasyPrint 自己開檔，拿不到 fd；先寫 mkdtemp 暫存檔，再 os.replace。
+    # os.replace 對 symlink 的語意是「替換連結本身」，不是寫穿。
+    tmp_dir = Path(tempfile.mkdtemp(prefix="pdf-", dir=out_dir))
+    tmp_pdf = tmp_dir / "out.pdf"
+    HTML(string=html_str).write_pdf(str(tmp_pdf))
+    os.replace(tmp_pdf, out_path)
+    shutil.rmtree(tmp_dir, ignore_errors=True)
 
     return out_path

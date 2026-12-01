@@ -7,7 +7,7 @@ from pathlib import Path
 
 from .summarize import _provenance_warning
 from .render_common import fmt_range, fmt_time, is_chinese_chapter, slugify
-from .local_guard import _safe_write_path
+from .local_guard import _safe_mkdir, _safe_write_path, _write_no_follow
 
 
 from .errors import RenderError
@@ -153,6 +153,7 @@ def render_markdown(summary: dict, meta: dict,
     final_out = _safe_write_path(final_out, root=out_dir)
     # out_path 可能指向一個還不存在的子目錄（finish_pipeline 覆蓋舊檔時）；
     # 不建就會 FileNotFoundError。
-    final_out.parent.mkdir(parents=True, exist_ok=True)
-    final_out.write_text(body, encoding="utf-8")
+    _safe_mkdir(final_out.parent, root=out_dir)
+    # O_NOFOLLOW：若檢查後路徑被換成 symlink，open 直接 ELOOP。
+    _write_no_follow(final_out, body)
     return final_out

@@ -11,6 +11,7 @@ U1–U2 是 safe_rmtree_within 自己的邊界（.. 逃逸、root 本身）。
 
 from __future__ import annotations
 
+import errno
 import os
 import time
 from pathlib import Path
@@ -212,6 +213,106 @@ def test_a8_parent_dir_symlink_escaping_outdir_is_refused(tmp_path):
                         out_path=outdir / "sub" / "x.md")
     assert info.value.kind == "symlink_escape"
     assert list(outside.iterdir()) == [], "寫到了 outdir 外部"
+
+
+
+
+def test_t1_md_target_symlink_after_check_eloop(tmp_path, monkeypatch):
+    """T1: md 目標在檢查後被換成 symlink -> ELOOP, 外部檔不變。"""
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    md_path = outdir / f"{VID}-{SLUG}.md"
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_text("victim-original\n", encoding="utf-8")
+
+    # 先建一般檔讓預檢通過, 再換成 symlink (模擬 TOCTOU: 檢查後被換)
+    md_path.write_text("original\n", encoding="utf-8")
+    md_path.unlink()
+    md_path.symlink_to(victim)
+
+    monkeypatch.setattr(
+        "youtube_summary.render_md._safe_write_path", lambda p, root: Path(p)
+    )
+
+    with pytest.raises(OSError) as info:
+        render_markdown(_summary(), _meta(), outdir=outdir, out_path=md_path)
+    assert info.value.errno == errno.ELOOP
+    assert victim.read_text(encoding="utf-8") == "victim-original\n"
+
+
+def test_t2_html_target_symlink_after_check_eloop(tmp_path, monkeypatch):
+    """T2: html 目標在檢查後被換成 symlink -> ELOOP, 外部檔不變。"""
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_text("victim-original\n", encoding="utf-8")
+
+    html_path = outdir / f"{VID}.html"
+    html_path.write_text("original\n", encoding="utf-8")
+    html_path.unlink()
+    html_path.symlink_to(victim)
+
+    monkeypatch.setattr(
+        "youtube_summary.render_html._safe_write_path", lambda p, root: Path(p)
+    )
+
+    with pytest.raises(OSError) as info:
+        render_html(_summary(), _meta(), outdir=outdir)
+    assert info.value.errno == errno.ELOOP
+    assert victim.read_text(encoding="utf-8") == "victim-original\n"
+
+
+def test_t3_pdf_target_symlink_replaced_not_written(tmp_path, monkeypatch):
+    """T3: pdf 目標在檢查後被換成 symlink -> os.replace 換掉連結本身, 外部檔不變。"""
+    outdir = tmp_path / "out"
+    outdir.mkdir()
+    pdf_path = outdir / f"{VID}-{SLUG}.pdf"
+    victim = tmp_path / "outside" / "victim.txt"
+    victim.parent.mkdir()
+    victim.write_text("victim-original\n", encoding="utf-8")
+
+    pdf_path.write_text("original\n", encoding="utf-8")
+    pdf_path.unlink()
+    pdf_path.symlink_to(victim)
+
+    monkeypatch.setattr(
+        "youtube_summary.render_pdf._safe_write_path", lambda p, root: Path(p)
+    )
+
+    render_pdf(_summary(), _meta(), outdir=outdir)
+
+    assert not pdf_path.is_symlink()
+    assert victim.read_text(encoding="utf-8") == "victim-original\n"
+
+
+def test_t4_md_parent_dir_symlink_refused(tmp_path):
+    """T4: md 的 parent 是 symlink -> _safe_mkdir 拒絕, 即使解析後仍在 outdir 內。"""
+    outdir = tmp_path / "out"
+    real_sub = outdir / "real_sub"
+    real_sub.mkdir(parents=True)
+    (outdir / "sub").symlink_to(real_sub, target_is_directory=True)
+
+    md_path = outdir / "sub" / "x.md"
+
+    with pytest.raises(FetchError) as info:
+        render_markdown(_summary(), _meta(), outdir=outdir, out_path=md_path)
+    assert info.value.kind == "symlink_escape"
+
+
+def test_t5_normal_write_succeeds(tmp_path):
+    """T5: 正常情況 md/html/pdf 都寫入成功, 內容正確。"""
+    outdir = tmp_path / "out"
+
+    md = render_markdown(_summary(), _meta(), outdir=outdir)
+    assert "甲" in md.read_text(encoding="utf-8")
+
+    html = render_html(_summary(), _meta(), outdir=outdir)
+    assert "甲" in html.read_text(encoding="utf-8")
+
+    pdf = render_pdf(_summary(), _meta(), outdir=outdir)
+    assert pdf.stat().st_size > 0
 
 
 # ── 安全-1 追加：main() 的 finally 清理（走真的 cli.main）──────────────
