@@ -1,6 +1,6 @@
 """攻擊性邊界測試：故意餵異常輸入"""
 import sys, os
-D = "/Volumes/Mini_4TB/ai_dev/repos/youtube-summary"
+D = "/Volumes/Mini_4TB/ai_workspace/youtube_summary/yt_summary"
 sys.path.insert(0, os.path.join(D, "src"))
 from youtube_summary.vtt import parse_vtt, pick_source
 
