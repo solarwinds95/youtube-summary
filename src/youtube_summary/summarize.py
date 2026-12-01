@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import re
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Callable
@@ -11,6 +12,12 @@ from . import llm
 
 from .errors import SummaryError
 from .render_common import is_chinese_lang
+# Nemotron 是推理模型，思考也算進 max_tokens。章節摘要、翻譯、
+# 一句話總結的 prompt 都比下面 DEFAULT_MAX_TOKENS 能容納的長，
+# 尤其是中翻英（整章中文摘要翻成英文）。
+# 4000 實測會在 finish_reason=length 被截斷成空 content。
+_SUMMARIZE_MAX_TOKENS = 10000
+
 _PROVENANCE_WARNINGS: dict[str, str | None] = {
     "auto": "⚠️ 本摘要基於 YouTube 自動字幕，數字與專有名詞可能有誤",
     "whisper": "ℹ️ 本摘要基於本地語音轉錄，可能有辨識誤差",
@@ -205,7 +212,7 @@ def summarize_chapter(chapter: dict, lang: str,
     中文原片：en 為 None；其他語言（英文、日、德…）：zh + en 都有。
     """
     if llm_call is None:
-        llm_call = llm.chat
+        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
 
     want_english = not is_chinese_lang(lang)
     prompt = _build_chapter_prompt(chapter, lang)
@@ -228,7 +235,7 @@ def summarize_overall(chapters: list[dict], meta: dict,
                       llm_call: Callable[[str], str] | None = None) -> str:
     """產出整支影片的一句話中文總結（map-reduce，只餵章節摘要）。"""
     if llm_call is None:
-        llm_call = llm.chat
+        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
 
     if not chapters:
         raise SummaryError("章節列表為空")
@@ -245,7 +252,7 @@ def add_english(chapters: list[dict],
                 llm_call: Callable[[str], str] | None = None) -> list[dict]:
     """為非中文原片的章節補英文摘要；中文原片 en 保持 None。"""
     if llm_call is None:
-        llm_call = llm.chat
+        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
 
     result: list[dict] = []
     for chapter in chapters:
@@ -285,7 +292,7 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
     從 10s 漲到 40-50s，直接撞上 llm.DEFAULT_TIMEOUT。
     """
     if llm_call is None:
-        llm_call = llm.chat
+        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
