@@ -154,7 +154,27 @@ def _find_pytest_python():
     所以用一次實際的 --collect-only 當作能力證明。
     """
     tried: list[str] = []
-    for cand in (pathlib.Path(".venv/bin/python"), pathlib.Path(sys.executable)):
+
+    # 候選順序：
+    #   1. ./.venv          一般 clone
+    #   2. <git common dir>/.venv   git worktree 沒有自己的 .venv，
+    #                      但要跑同一份專案的測試，該用共用的那個。
+    #                      worktree 的 --git-common-dir 指向主 repo 的 .git，
+    #                      它的上層就是主 repo 根目錄。
+    cands = [pathlib.Path(".venv/bin/python")]
+    common = subprocess.run(
+        ["git", "rev-parse", "--git-common-dir"],
+        capture_output=True, text=True,
+    )
+    if common.returncode == 0 and common.stdout.strip():
+        # --git-common-dir 可能回相對路徑（例如 ".git"），要對 cwd 解析
+        common_dir = (pathlib.Path.cwd() / common.stdout.strip()).resolve()
+        shared = common_dir.parent / ".venv" / "bin" / "python"
+        if shared != cands[0]:
+            cands.append(shared)
+    cands.append(pathlib.Path(sys.executable))
+
+    for cand in cands:
         if not cand.exists():
             tried.append(f"{cand}（不存在）")
             continue
