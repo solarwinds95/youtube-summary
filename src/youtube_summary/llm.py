@@ -22,13 +22,6 @@ DEFAULT_TEMPERATURE = 0.3
 # 120s 太貼近延遲分布的尾部，執行中會直接失敗。
 DEFAULT_TIMEOUT = 180
 
-# Nemotron is a reasoning model: it emits a reasoning_content stream before
-# the visible answer, and those tokens count against max_tokens. At the
-# OpenAI-compatible layer this is exposed as `par` — parallel reasoning
-# streams. Three streams is the measured sweet spot for this host: one
-# stream takes 28s per chapter, which at 40 chapters dominates the run.
-DEFAULT_PAR = 3
-
 # 模型端點白名單：只比對 host，不比對 port（使用者裁定，2026-11-30）。
 #   127.0.0.1 / ::1 / localhost：本機
 #   192.168.88.3：Ultra 128GB（TB4 直連推論機；LM Studio :1234、bge-m3 :8090）
@@ -116,7 +109,6 @@ def chat(
     max_tokens=None,
     temperature=None,
     timeout=None,
-    par=None,
 ) -> str:
     """Send a chat completion to the configured local LLM endpoint."""
     url = base_url().rstrip("/") + "/v1/chat/completions"
@@ -129,7 +121,6 @@ def chat(
         "temperature": (
             temperature if temperature is not None else DEFAULT_TEMPERATURE
         ),
-        "par": par if par is not None else DEFAULT_PAR,
     }
 
     req = urllib.request.Request(
