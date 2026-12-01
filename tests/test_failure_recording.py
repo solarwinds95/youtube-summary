@@ -120,9 +120,12 @@ def test_f4_main_records_fetch_error_kind_not_unknown(tmp_path, monkeypatch, mai
     victim.write_text("victim-original\n", encoding="utf-8")
 
     def pipeline_writes_through_symlink(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
+        # 成果資料夾是 <base>/<日期>/<標題>；base 就是本測試的 outdir（-o 的參數）。
+        # 守門函式的 root 用 base 才對得上 main() 的實際呼叫方式。
+        Path(out_dir).mkdir(parents=True, exist_ok=True)  # 日期子夾由 renderer 建，替身要自己來
         link = Path(out_dir) / "x.md"
         link.symlink_to(victim)
-        local_guard._safe_write_path(link, root=out_dir)  # 應在此拋出 FetchError
+        local_guard._safe_write_path(link, root=tmp_path)  # 應在此拋出 FetchError
         raise AssertionError("守門函式沒有拋出，測試前提不成立")
 
     monkeypatch.setattr(cli, "run_pipeline", pipeline_writes_through_symlink)
@@ -163,7 +166,8 @@ def test_f6_main_still_returns_1_when_recording_itself_fails(
     victim.write_text("victim-original\n", encoding="utf-8")
 
     def pipeline_breaks_log_then_fails(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
-        log = Path(out_dir) / "failures.jsonl"
+        # 失敗記錄寫在 base_dir（main() 的 -o 參數），不是成果的日期子夾。
+        log = outdir / "failures.jsonl"
         if breaker == "symlink":
             log.symlink_to(victim)
         else:

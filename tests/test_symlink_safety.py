@@ -330,6 +330,9 @@ def _run_main(outdir: Path, monkeypatch, allowed_root: Path) -> int:
     """
     monkeypatch.setattr(local_guard, "ALLOWED_OUTPUT_DIRS", (str(allowed_root),))
     monkeypatch.setattr(cli, "_check_disk_space", lambda *a, **k: None)
+    # main() 要先拿標題才能組「日期/標題」資料夾；這幾條測的是清理與入口掃描，
+    # 不測 yt-dlp，所以替身化。
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": VID, "title": "symlink-safety"})
 
     def fake_run(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
         Path(tmp_dir).mkdir(parents=True, exist_ok=True)

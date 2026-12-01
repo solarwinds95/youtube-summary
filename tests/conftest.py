@@ -6,6 +6,9 @@ import pytest
 
 core_functions_json = '{"core_functions": ["render_html", "_escape_html", "_build_chapter_section"]}'
 
+# 測試用的假影片 id：fetch_meta 的替身會回這個值。
+VID = "dQw4w9WgXcQ"
+
 
 @pytest.fixture
 def main_env(monkeypatch):
@@ -26,6 +29,10 @@ def main_env(monkeypatch):
         used.append(("finish", list(wanted)))
         return {"md": md_path, "pdf": None, "html": None}
 
+    # main() 現在要先 fetch_meta 才知道標題（用來組「日期/標題」資料夾），
+    # 且失敗記錄寫在 base_dir（日期子夾還沒建）。這兩者對「走哪條分流」無關，
+    # 替身化讓既有測試維持只驗分流。
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": VID, "title": "stub"})
     monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
     monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: 0)
     monkeypatch.setattr(cli, "_check_disk_space", lambda *a, **k: None)

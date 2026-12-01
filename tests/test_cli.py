@@ -720,10 +720,70 @@ def test_run_pipeline_writes_outputs_to_out_dir(monkeypatch, tmp_path):
     assert seen["outdir"].resolve() == out_dir.resolve(), f"render 收到 {seen['outdir']}"
 
 
-def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
-    """跑完後，out_dir 裡要有產物，tmp 被清掉。"""
-    md = tmp_path / "x.md"
+def test_check_existing_finds_output_under_dated_dir(tmp_path):
+    """成果在 <base>/<年>/<月>/<日>/<id>-<slug>/ 底下，check_existing 必須找得到。
 
+    守的突變：把 check_existing 的 rglob 換回 glob → 只掃第一層，
+    這裡的 md 埋在四層底下就找不到，missing 會是 ["md"] 而不是空，必紅。
+    """
+    deep = tmp_path / "2026" / "12" / "01" / "dQw4w9WgXcQ-some-title"
+    deep.mkdir(parents=True)
+    (deep / "dQw4w9WgXcQ-some-title.md").write_text("# x", encoding="utf-8")
+
+    found, missing = cli.check_existing(tmp_path, "dQw4w9WgXcQ", ["md"])
+
+    assert missing == [], f"埋在日期子夾底下的成果沒被找到：missing={missing}"
+    assert found["md"] == deep / "dQw4w9WgXcQ-some-title.md"
+
+
+def test_check_existing_prefers_newest_when_run_twice(tmp_path):
+    """同一支影片跑過兩天 → 兩份成果，check_existing 取新的一份（排序最後）。
+
+    守的突變：把 matches[-1] 改成 matches[0] → 取到舊的那份，必紅。
+    """
+    old_dir = tmp_path / "2026" / "11" / "30" / "dQw4w9WgXcQ-old"
+    new_dir = tmp_path / "2026" / "12" / "01" / "dQw4w9WgXcQ-new"
+    for d in (old_dir, new_dir):
+        d.mkdir(parents=True)
+        (d / "dQw4w9WgXcQ-x.md").write_text("# x", encoding="utf-8")
+
+    found, _ = cli.check_existing(tmp_path, "dQw4w9WgXcQ", ["md"])
+
+    assert found["md"].parent == new_dir, f"取到舊的：{found['md'].parent}"
+
+
+def test_main_records_failure_at_base_dir_not_dated_dir(monkeypatch, tmp_path):
+    """失敗記錄寫在 -o 的 base 目錄，不是日期子夾。
+
+    理由：失敗時標題不一定拿得到，日期子夾也可能還沒建。
+    守的突變：把 except 區塊的 record_failure(base_dir, ...) 改回 output_dir
+    → failures.jsonl 落進日期子夾，這裡就找不到，必紅。
+    """
+    def pipeline_fails(url, opts, tmp_dir, out_dir, **kw):
+        raise cli.CLIError("模擬失敗")
+
+    monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
+    monkeypatch.setattr(cli, "check_existing", lambda o, v, fmts, **kw: ({}, list(fmts)))
+    monkeypatch.setattr(cli, "_check_disk_space", lambda p, required_mb=0: None)
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda p, **k: 0)
+    monkeypatch.setattr(cli, "run_pipeline", pipeline_fails)
+    monkeypatch.setattr(cli, "fetch_meta",
+                        lambda url: {"id": "dQw4w9WgXcQ", "title": "t"})
+
+    code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                     "-o", str(tmp_path)])
+
+    assert code == 1
+    log = tmp_path / "failures.jsonl"
+    assert log.exists(), "失敗記錄不在 base 目錄（可能被寫進日期子夾）"
+    assert "模擬失敗" in log.read_text(encoding="utf-8")
+
+
+def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
+    """跑完後，產物在 <base>/<年>/<月>/<日>/<id>-<slug>/ 底下，tmp 被清掉。
+
+    守的突變：把 make_output_dir 的日期三層拿掉或換成固定字串 → 這裡的路徑對不上，必紅。
+    """
     def fake_pipeline(url, opts, tmp_dir, out_dir, **kw):
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         p = Path(out_dir) / "x.md"
@@ -738,7 +798,12 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
 
     code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
     assert code == 0
-    assert (tmp_path / "x.md").exists(), "產物被删了"
+    expected = cli.make_output_dir(
+        tmp_path, {"id": "dQw4w9WgXcQ", "title": "Rick Astley - Never Gonna Give You Up (Official Video)"}
+    )
+    assert (Path(expected) / "x.md").exists(), f"產物不在 {expected}"
+    # <base>/<年>/<月>/<日>/<id>-<slug>/x.md → 往上四層回到 base
+    assert Path(expected).parent.parent.parent.parent == tmp_path
 
 
 

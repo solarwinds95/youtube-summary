@@ -143,6 +143,26 @@ _OUTPUT_PATTERNS = {
 }
 
 
+def make_output_dir(base_dir, meta: dict) -> str:
+    """回傳這支影片的成果資料夾：<base>/<年>/<月>/<日>/<id>-<slug>。
+
+    以「跑的時間」決定日期，不是影片發布日：同一天跑同一支影片會落在同一夾，
+    隔天再跑就是新的一份，不覆蓋舊成果。
+
+    目錄到這裡只組路徑、不建立；真正建夾由 renderer 的 _safe_mkdir 負責，
+    它會拒絕 symlink 與逃出 root 的路徑（工單安全-1／安全-4）。
+    """
+    now = datetime.now()
+    video_id = str(meta["id"])
+    title = meta.get("title", "untitled") or "untitled"
+    slug = slugify(title) or "untitled"
+    return str(
+        Path(base_dir)
+        / f"{now.year:04d}" / f"{now.month:02d}" / f"{now.day:02d}"
+        / f"{video_id}-{slug}"
+    )
+
+
 def check_existing(outdir, video_id: str, formats: list[str],
                    ) -> tuple[dict[str, Path], list[str]]:
     """逐格式檢查 outdir 已有哪些產出。回 (found, missing)。
@@ -155,9 +175,11 @@ def check_existing(outdir, video_id: str, formats: list[str],
     missing: list[str] = []
     for fmt in formats:
         pattern = _OUTPUT_PATTERNS[fmt].format(vid=video_id)
-        matches = sorted(outdir.glob(pattern)) if outdir.is_dir() else []
+        # 成果現在放在 <base>/<年>/<月>/<日>/<id>-<slug>/ 底下，所以要遞迴找。
+        # 同一支影片可能被跑過多次（不同日期），取排序最後一個＝最新的一份。
+        matches = sorted(outdir.rglob(pattern)) if outdir.is_dir() else []
         if matches:
-            found[fmt] = matches[0]
+            found[fmt] = matches[-1]
         else:
             missing.append(fmt)
     return found, missing
@@ -172,6 +194,7 @@ from .frames import (
     _has_visual_cue, allocate_frames, describe_chapter_frames,
     extract_frames, pick_timestamps, verify_vision_env,
 )
+from .render_common import slugify
 from .render_md import render_markdown
 from .render_pdf import render_pdf
 from .render_html import render_html
@@ -435,7 +458,7 @@ def main(argv=None) -> int:
     # writes only inside those roots, so the default has to be one of them.
     from .local_guard import ALLOWED_OUTPUT_DIRS
 
-    output_dir = (
+    base_dir = (
         args.output
         or os.environ.get("YT_OUTPUT_DIR")
         or str(Path(ALLOWED_OUTPUT_DIRS[0]) / "youtube_summary")
@@ -448,15 +471,15 @@ def main(argv=None) -> int:
         "providers": [{"baseUrl": llm.base_url()}],
         "model": {"fallbacks": []},
     }
-    enforce_local_only(config, output_dir)
+    enforce_local_only(config, base_dir)
 
     # 層 2b：啟動時掃 symlink / 硬連結（安全-5）。
     # 放在任何寫入之前：逐點檢查只擋住「寫入那一刻」的那條路徑，
     # 而 ffmpeg/yt-dlp 走的是子程序，不會經過那些檢查。
-    reject_symlinks_in_tree(Path(output_dir))
+    reject_symlinks_in_tree(Path(base_dir))
 
     # 層 3：啟動時掃掉殘留 .tmp
-    _sweep_stale_tmp(Path(output_dir))
+    _sweep_stale_tmp(Path(base_dir))
 
     # 從 URL 提取 video_id
     m = re.search(r"(?:v=|/)([0-9A-Za-z_-]{11})", args.url)
@@ -464,7 +487,7 @@ def main(argv=None) -> int:
         # 不要退化成 "unknown"：check_existing 會 glob "unknown-*.md"，把先前
         # 跑過的非 YouTube 殘檔誤認為「這支已存在」而直接跳過。
         msg = f"無法從 URL 取出 video id：{args.url}"
-        record_failure(output_dir, args.url, "unknown", msg, "invalid_url")
+        record_failure(base_dir, args.url, "unknown", msg, "invalid_url")
         print(msg, file=sys.stderr)
         return 1
     video_id = m.group(1)
@@ -477,7 +500,7 @@ def main(argv=None) -> int:
     if args.force:
         found, missing = {}, list(formats)
     else:
-        found, missing = check_existing(output_dir, video_id, formats)
+        found, missing = check_existing(base_dir, video_id, formats)
     if not missing:
         print("已完成：" + ", ".join(str(found[f]) for f in formats))
         return 0
@@ -498,11 +521,23 @@ def main(argv=None) -> int:
     need_visual = should_check_vision(opts, missing=missing)
     need_text = "md" in missing
 
+    # 成果按「日期/標題」分夾，放在 base_dir 底下：
+    #   <base>/2026/12/01/<影片 id>-<slug>/{md,pdf,html}
+    # 影片標題要先去 fetch_meta 拿，所以得放在 video_id 之後。
+    # 補產（finish_pipeline）時 md 已存在，從它的 parent 反推，避免再打一次 API
+    # 之外還可能拿到不同的 slug（標題被作者改過）而分裂成兩個資料夾。
+    if need_text:
+        meta = fetch_meta(args.url)
+        output_dir = make_output_dir(base_dir, meta)
+    else:
+        # found["md"] 一直有（md 一律產），從它反推實際的 dated 目錄。
+        output_dir = str(found["md"].parent)
+
     # 層 4：磁碟空間檢查（用 output_dir 的 parent，因為 output_dir 可能不存在）
     _check_disk_space(Path(output_dir), required_mb=_REQUIRED_MB)
 
     # 層 1：中間檔寫進 .tmp/<video_id>
-    tmp_root = Path(output_dir) / ".tmp" / video_id
+    tmp_root = Path(base_dir) / ".tmp" / video_id
     keep_temp = args.keep_temp
 
     try:
@@ -518,25 +553,25 @@ def main(argv=None) -> int:
                 wanted=[f for f in formats if f in missing],
             )
     except CLIError as e:
-        record_failure(output_dir, args.url, video_id, str(e), e.kind)
+        record_failure(base_dir, args.url, video_id, str(e), e.kind)
         return 1
     except FetchError as e:
         # R2：FetchError 帶有 kind（例如 symlink_escape）。它不繼承 CLIError，
         # 若落到下面的 Exception 分支會被記成 "unknown"，使用者分不出攻擊與未知錯誤。
-        record_failure(output_dir, args.url, video_id, str(e), e.kind)
+        record_failure(base_dir, args.url, video_id, str(e), e.kind)
         return 1
     except Exception as e:
         # 寬恕地接住是為了讓 CLI 有友善的結束碼，但 bug 不能被靜默：
         # 沒有 traceback 的話，程式錯誤（KeyError/TypeError）跟環境錯誤
         # （網路逾時）在 failures.jsonl 裡長得一模一樣。
-        record_failure(output_dir, args.url, video_id, str(e), "unknown")
+        record_failure(base_dir, args.url, video_id, str(e), "unknown")
         traceback.print_exc()
         return 1
     finally:
         # 層 2：清理 tmp dir（除非 --keep-temp）。frames 分支也走這裡。
         if not keep_temp:
             # 安全-1 追加：清理路徑上任一層是 symlink 就不刪（見 safe_rmtree_within）。
-            safe_rmtree_within(tmp_root, output_dir)
+            safe_rmtree_within(tmp_root, base_dir)
 
     # 層 5：保留時印出大小
     if keep_temp and tmp_root.exists():
