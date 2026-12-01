@@ -22,7 +22,7 @@ from .local_guard import (
 )
 
 
-from .errors import CLIError
+from .errors import CLIError, FetchError
 
 _VALID_FORMATS = ("md", "pdf", "html")
 
@@ -187,24 +187,32 @@ def check_duration(duration_sec: int, yes_flag: bool) -> None:
 def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> None:
     """append 一行 JSON 到 <outdir>/failures.jsonl。
 
+    這是「記錄」，不是「閘門」（R3）：它在 main() 的 except 區塊裡被呼叫，
+    若在這裡拋出，就沒有任何地方接得住，使用者拿不到結束碼。所以整段包進 try，
+    任何 Exception（磁碟滿、權限錯、路徑壞、symlink 拒絕）都只印到 stderr，不往外拋。
+    BaseException（KeyboardInterrupt、SystemExit）不接，照常穿出。
+
     failures.jsonl 是一直 append 的檔案，也是工單安全-1 點名的 symlink 穿越目標。
     先預檢（_safe_write_path），再以 O_NOFOLLOW 開檔：預檢與開檔之間若被換成
     symlink，open 會直接失敗，不會跟進到外部檔案。
     """
-    outdir = Path(outdir)
-    outdir.mkdir(parents=True, exist_ok=True)
-    entry = {
-        "url": url,
-        "video_id": video_id,
-        "error": error,
-        "kind": kind,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
-    }
-    path = _safe_write_path(outdir / "failures.jsonl", root=outdir)
-    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
-    fd = os.open(path, flags, 0o644)
-    with os.fdopen(fd, "a", encoding="utf-8") as f:
-        f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    try:
+        outdir = Path(outdir)
+        outdir.mkdir(parents=True, exist_ok=True)
+        entry = {
+            "url": url,
+            "video_id": video_id,
+            "error": error,
+            "kind": kind,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }
+        path = _safe_write_path(outdir / "failures.jsonl", root=outdir)
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+        fd = os.open(path, flags, 0o644)
+        with os.fdopen(fd, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except Exception as exc:
+        print(f"無法寫入失敗記錄 {outdir}/failures.jsonl：{exc}", file=sys.stderr)
 
 
 def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
@@ -510,6 +518,11 @@ def main(argv=None) -> int:
                 wanted=[f for f in formats if f in missing],
             )
     except CLIError as e:
+        record_failure(output_dir, args.url, video_id, str(e), e.kind)
+        return 1
+    except FetchError as e:
+        # R2：FetchError 帶有 kind（例如 symlink_escape）。它不繼承 CLIError，
+        # 若落到下面的 Exception 分支會被記成 "unknown"，使用者分不出攻擊與未知錯誤。
         record_failure(output_dir, args.url, video_id, str(e), e.kind)
         return 1
     except Exception as e:

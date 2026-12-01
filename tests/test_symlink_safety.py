@@ -58,11 +58,14 @@ def _symlink_case(base: Path, name: str, inside: bool) -> tuple[Path, Path]:
     return outdir, target
 
 
-def test_a1_failures_jsonl_symlink_is_refused(tmp_path, monkeypatch):
+def test_a1_failures_jsonl_symlink_is_refused(tmp_path, monkeypatch, capsys):
     """A1：failures.jsonl 是 symlink → 拒絕寫入，外部檔案內容不變。
 
+    R3：record_failure 是記錄、不是閘門。拒絕時改為印到 stderr、不拋例外；
+    舊版這裡斷言 raise FetchError，那是 R3 之前的契約，已改掉。
+    拒絕本身的安全性不變：外部檔案不得被寫入。
     第二段模擬競態：預檢被繞過（檢查與開檔之間被換成 symlink）時，
-    O_NOFOLLOW 仍必須拒絕。拿掉 O_NOFOLLOW，第二段必須紅。
+    O_NOFOLLOW 仍必須擋住寫入。拿掉 O_NOFOLLOW，第二段必須紅。
     """
     allowed = tmp_path / "allowed"
     allowed.mkdir()
@@ -71,14 +74,13 @@ def test_a1_failures_jsonl_symlink_is_refused(tmp_path, monkeypatch):
     victim.write_text("victim-original\n", encoding="utf-8")
     (allowed / "failures.jsonl").symlink_to(victim)
 
-    with pytest.raises(FetchError) as info:
-        cli.record_failure(allowed, "u", "v", "err", "kind")
-    assert info.value.kind == "symlink_escape"
+    cli.record_failure(allowed, "u", "v", "err", "kind")
+    assert "symlink" in capsys.readouterr().err
     assert victim.read_text(encoding="utf-8") == "victim-original\n"
 
     monkeypatch.setattr(cli, "_safe_write_path", lambda p, root: Path(p))
-    with pytest.raises(OSError):
-        cli.record_failure(allowed, "u", "v", "err", "kind")
+    cli.record_failure(allowed, "u", "v", "err", "kind")
+    assert "無法寫入失敗記錄" in capsys.readouterr().err
     assert victim.read_text(encoding="utf-8") == "victim-original\n"
 
 
