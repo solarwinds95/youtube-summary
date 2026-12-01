@@ -39,6 +39,7 @@ def _check_tools() -> None:
 # ── error classification ────────────────────────────────────
 
 from .errors import FetchError
+from .local_guard import _safe_mkdir
 
 # ── stderr → kind ────────────────────────────────────────────
 
@@ -221,7 +222,8 @@ def _run_in_isolated_dir(url: str, outdir: Path, build_args, err_kind: str):
     Returns (result, job_dir). The caller is responsible for moving whatever it
     needs and cleaning up.
     """
-    outdir.mkdir(parents=True, exist_ok=True)
+    # 安全-4：outdir 若經由 symlink 抵達，下載檔會落在外部位址。
+    outdir = _safe_mkdir(outdir, root=outdir)
     job_dir = Path(tempfile.mkdtemp(prefix="fetch-", dir=outdir))
     try:
         args = build_args(job_dir)

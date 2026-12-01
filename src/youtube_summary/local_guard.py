@@ -154,6 +154,63 @@ def _safe_write_path(p: Path | str, root: Path | str) -> Path:
     return path
 
 
+def _safe_mkdir(p: Path | str, root: Path | str) -> Path:
+    """建立目錄，但拒絕經由 symlink 建立（安全-4）。
+
+    為什麼需要：`Path.mkdir(parents=True, exist_ok=True)` 會跟隨 symlink。
+    實測 link -> outside 時呼叫 link/ch000 的 mkdir，會在 outside 底下建立
+    ch000，之後所有寫入都進外部目錄。寫入前的 _safe_write_path 只看最後
+    一個路徑元件，看不到父層的 symlink。
+
+    規則（與 safe_rmtree_within 一致）：
+    1. p 必須在 root 之下（或等於 root）。
+    2. p 到 root 之間的任何一層都不能是 symlink。
+    3. p 本身不是 symlink。
+    root 本身可以是 symlink（A5：outdir 是 symlink 但解析後在白名單內）。
+
+    回傳 p（未解析），呼叫端用它繼續寫入。
+    """
+    target, base = Path(p), Path(root)
+    if target == base:
+        # 要建立的目錄就是 root 本身。root 是 symlink 屬合法用法（A5），
+        # 由呼叫端的白名單負責，這裡不重複判斷。
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    if target.is_symlink():
+        raise FetchError("symlink_escape", f"{target} 是 symlink，拒絕建立目錄")
+
+    # base 本身是 symlink 時（例如 macOS 的 /tmp -> /private/tmp，或 A5 的
+    # outdir），它上層的 symlink 不算違規——那是呼叫端選定的根。從 base
+    # 的解析後位置開始往上檢查，只檢查「base 之下」這一段。
+    base_real = base.resolve()
+    cur = target
+    while cur != base and cur != cur.parent:
+        if cur.is_symlink():
+            raise FetchError(
+                "symlink_escape",
+                f"{cur} 是 symlink，拒絕經由它建立 {target}",
+            )
+        # 走到 base 的解析後等價位置就停（base 是 symlink 時 cur 走不到 base）
+        if cur.resolve() == base_real:
+            break
+        cur = cur.parent
+    if cur != base and cur.resolve() != base_real:
+        raise FetchError(
+            "symlink_escape", f"{target} 不在 {base} 之內，拒絕建立目錄"
+        )
+
+    try:
+        target.resolve().relative_to(base.resolve())
+    except ValueError:
+        raise FetchError(
+            "symlink_escape",
+            f"{target} 解析後不在 {base} 之內，拒絕建立目錄",
+        ) from None
+
+    target.mkdir(parents=True, exist_ok=True)
+    return target
+
+
 def safe_rmtree_within(path: Path | str, root: Path | str) -> int:
     """只在 path 嚴格位於 root 之下、且 path 到 root 之間沒有任何 symlink 時才刪除。
 

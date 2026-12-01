@@ -271,7 +271,8 @@ def _extract_and_describe(url: str, opts, chapters: list[dict], meta: dict,
             continue
         ts = pick_timestamps(chapter, chapter.get("text", ""), count=n)
         # 每章一個子目錄 chNNN：不同章的圖不會因為秒數相同而互相覆蓋。
-        raw = extract_frames(video_path, ts, frames_dir / f"ch{i:03d}")
+        raw = extract_frames(video_path, ts, frames_dir / f"ch{i:03d}",
+                             root=out_dir)
         # None 在章內過濾。章節索引仍與 counts 對齊，不會位移到別章。
         chapter_frames.append([p for p in raw if p is not None])
 

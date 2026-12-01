@@ -19,6 +19,7 @@ from typing import Callable
 
 from . import llm
 from .errors import FrameError, LLMError
+from .local_guard import _safe_mkdir
 
 log = logging.getLogger(__name__)
 
@@ -288,13 +289,13 @@ def pick_timestamps(chapter: dict, chapter_text: str, count: int = 0) -> list[fl
 # ── 抽幀 ──────────────────────────────────────────────────────────
 
 def extract_frames(video: Path, timestamps: list[float],
-                   outdir: Path) -> list[Path | None]:
+                   outdir: Path, root: Path | None = None) -> list[Path | None]:
     """用 ffmpeg 抽幀成 JPG，寬度 960。
 
     回傳的 list 與 timestamps 等長，抽失敗的位置是 None（不是壓縮掉）。
     呼叫端要靠位置對應章節；壓縮會讓第 3 章的圖跑到第 2 章。
     """
-    outdir.mkdir(parents=True, exist_ok=True)
+    outdir = _safe_mkdir(outdir, root=root if root is not None else outdir)
 
     def _extract_one(t: float) -> Path | None:
         out_path = outdir / f"frame_{t:.1f}.jpg"
