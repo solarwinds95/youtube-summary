@@ -249,9 +249,12 @@ def test_a9_main_cleanup_through_symlinked_tmp_spares_targets(tmp_path, monkeypa
         keep.write_text("precious", encoding="utf-8")
         (allowed / ".tmp").symlink_to(target_root, target_is_directory=True)
 
-        assert _run_main(allowed, monkeypatch, base) == 0
+        # 安全-5：入口掃描在任何寫入之前就中止，不會走到清理。
+        with pytest.raises(SystemExit) as exc:
+            _run_main(allowed, monkeypatch, base)
+        assert "symlink" in str(exc.value), f"[{label}] 應說明是 symlink 造成"
         assert keep.read_text(encoding="utf-8") == "precious", (
-            f"[{label}] main 的清理刪到了 .tmp symlink 目標內的資料"
+            f"[{label}] 資料被動到了"
         )
 
 
@@ -270,7 +273,9 @@ def test_a10_main_cleanup_when_tmp_vid_dir_is_symlink(tmp_path, monkeypatch):
     keep.write_text("precious", encoding="utf-8")
     (allowed / ".tmp" / VID).symlink_to(external, target_is_directory=True)
 
-    assert _run_main(allowed, monkeypatch, base) == 0
+    # 安全-5：入口掃描先中止，外部資料不受影響。
+    with pytest.raises(SystemExit):
+        _run_main(allowed, monkeypatch, base)
     assert keep.read_text(encoding="utf-8") == "precious"
 
 
@@ -286,14 +291,17 @@ def test_a11_normal_cleanup_still_removes_tmp(tmp_path, monkeypatch):
     assert _run_main(allowed, monkeypatch, base) == 0
     assert not (allowed / ".tmp" / VID).exists(), "正常情況下 .tmp/<vid> 應被清掉"
 
+    # 安全-5：outdir 本身是 symlink 一律拒絕（A5 例外已撤銷）。
     base = tmp_path / "a11b"
     real = base / "allowed" / "real_out"
     (real / ".tmp" / VID).mkdir(parents=True)
     (real / ".tmp" / VID / "leftover.bin").write_text("x", encoding="utf-8")
     link = base / "allowed" / "link_out"
     link.symlink_to(real, target_is_directory=True)
-    assert _run_main(link, monkeypatch, base) == 0
-    assert not (real / ".tmp" / VID).exists(), "outdir 是合法 symlink 時清理不該失效"
+    with pytest.raises(SystemExit) as exc:
+        _run_main(link, monkeypatch, base)
+    assert "symlink" in str(exc.value)
+    assert (real / ".tmp" / VID).exists(), "被拒絕時不該動到目標"
 
 
 def test_u1_dotdot_escape_is_refused(tmp_path):

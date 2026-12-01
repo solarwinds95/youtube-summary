@@ -14,7 +14,12 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from . import llm
-from .local_guard import _safe_write_path, enforce_local_only, safe_rmtree_within
+from .local_guard import (
+    _safe_write_path,
+    enforce_local_only,
+    reject_symlinks_in_tree,
+    safe_rmtree_within,
+)
 
 
 from .errors import CLIError
@@ -436,6 +441,11 @@ def main(argv=None) -> int:
         "model": {"fallbacks": []},
     }
     enforce_local_only(config, output_dir)
+
+    # 層 2b：啟動時掃 symlink / 硬連結（安全-5）。
+    # 放在任何寫入之前：逐點檢查只擋住「寫入那一刻」的那條路徑，
+    # 而 ffmpeg/yt-dlp 走的是子程序，不會經過那些檢查。
+    reject_symlinks_in_tree(Path(output_dir))
 
     # 層 3：啟動時掃掉殘留 .tmp
     _sweep_stale_tmp(Path(output_dir))

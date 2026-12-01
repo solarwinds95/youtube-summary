@@ -154,6 +154,69 @@ def _safe_write_path(p: Path | str, root: Path | str) -> Path:
     return path
 
 
+# 輸出樹裡不掃描的目錄（相對於輸出根）。
+# 這些是快照/備份區，不是本工具的產出；備份工具會在那裡建立 symlink
+# （例如 backup/openclaw-full/latest -> 某個時間戳目錄），那不是攻擊。
+# 這是白名單，所以只放真正不會被本工具寫入的地方。
+UNSCANNED_SUBDIRS = frozenset({"backup"})
+
+
+def reject_symlinks_in_tree(root: Path | str) -> None:
+    """掃描輸出樹，任何 symlink 或硬連結就中止（安全-5）。
+
+    使用者的要求是「不許用 symlink」，不是「用到時拒絕」。差別在時機：
+    逐點檢查只擋住「寫入那一刻」的那條路徑，輸出樹裡其他地方的 symlink
+    仍然存在，而且 ffmpeg/yt-dlp 這類子程序根本不會問我們。
+
+    所以在程式啟動時、任何寫入之前，先把整棵樹掃一遍：
+
+    1. root 本身是 symlink -> 中止（A5 例外撤銷：輸出根不接受 symlink）。
+    2. 樹中任何一層是 symlink -> 中止。
+    3. 一般檔案的 st_nlink > 1（硬連結）-> 中止。
+       is_symlink() 對硬連結回傳 False，但硬連結一樣能把寫入導到外部。
+
+    目錄的 st_nlink > 1 是正常的（每個子目錄都會 +1），不檢查。
+
+    UNSCANNED_SUBDIRS 底下的路徑跳過，理由見該常數的註解。
+    """
+    import stat as _stat
+
+    base = Path(root)
+    if base.is_symlink():
+        raise SystemExit(
+            f"輸出目錄本身是 symlink（不允許）：{base}\n"
+            f"   請改用真實目錄，或移除該連結後重試。"
+        )
+    if not base.is_dir():
+        return
+
+    for dirpath, dirnames, filenames in os.walk(base, followlinks=False):
+        here = Path(dirpath)
+        # 剪掉不掃描的子目錄（只比對相對於 base 的第一層名稱）
+        rel = here.relative_to(base)
+        if rel.parts and rel.parts[0] in UNSCANNED_SUBDIRS:
+            dirnames[:] = []
+            continue
+        if not rel.parts:
+            dirnames[:] = [d for d in dirnames if d not in UNSCANNED_SUBDIRS]
+
+        for name in dirnames + filenames:
+            p = here / name
+            st = p.lstat()
+            if _stat.S_ISLNK(st.st_mode):
+                raise SystemExit(
+                    f"輸出樹內有 symlink（不允許）：{p}\n"
+                    f"   指向：{os.readlink(p)}\n"
+                    f"   請移除後重試。"
+                )
+            if _stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+                raise SystemExit(
+                    f"輸出樹內有硬連結（不允許）：{p}（nlink={st.st_nlink}）\n"
+                    f"   硬連結不是 symlink，但一樣能把寫入導到外部。\n"
+                    f"   請移除以一般檔案取代後重試。"
+                )
+
+
 def _safe_mkdir(p: Path | str, root: Path | str) -> Path:
     """建立目錄，但拒絕經由 symlink 建立（安全-4）。
 
