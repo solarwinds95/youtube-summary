@@ -193,7 +193,7 @@ def check_existing(outdir, video_id: str, formats: list[str],
 
 from .fetch import fetch_audio, fetch_meta, fetch_subs, fetch_video
 from .vtt import parse_vtt, pick_source
-from .transcribe import transcribe
+from .transcribe import extract_vocabulary, transcribe
 from .chapters import split_chapters
 from .summarize import summarize_all
 from .frames import (
@@ -244,11 +244,17 @@ def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> No
         print(f"無法寫入失敗記錄 {outdir}/failures.jsonl：{exc}", file=sys.stderr)
 
 
-def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
-    """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。"""
+def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
+                       vocabulary: list[str] | None = None):
+    """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。
+
+    vocabulary 只在走 whisper 時有用：那是從影片標題抽出來的英文專有名詞，
+    餵給 whisper 的 initial_prompt 用。字幕來源不需要（YouTube 的字幕
+    已經是人工或自動上架的成品，不經過我們的 ASR）。
+    """
     if whisper:
         audio = fetch_audio(url, Path(workdir))
-        transcript = transcribe(audio, Path(workdir))
+        transcript = transcribe(audio, Path(workdir), vocabulary=vocabulary)
         return transcript, "whisper"
 
     kind = source.get("kind")
@@ -260,7 +266,7 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool):
 
     if kind == "whisper":
         audio = fetch_audio(url, Path(workdir))
-        transcript = transcribe(audio, Path(workdir))
+        transcript = transcribe(audio, Path(workdir), vocabulary=vocabulary)
         return transcript, "whisper"
 
     raise CLIError(f"不支援的字幕來源：{kind}")
@@ -369,8 +375,11 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
 
     source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
+    # 從標題抽英文專有名詞，給 whisper 當 initial_prompt。標題幾乎一定會
+    # 提到主要公司或產品，那正是 ASR 最容易聽錯的部分。
     transcript, _provenance = acquire_transcript(
-        source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False)
+        source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False),
+        vocabulary=extract_vocabulary(str(meta.get("title", ""))),
     )
 
     chapters = split_chapters(meta, transcript)

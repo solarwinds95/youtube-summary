@@ -604,7 +604,7 @@ def test_main_passes_source_lang_not_user_preference(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "pick_source",
                         lambda m, prefer="auto": {"kind": "manual", "lang": "en"})
 
-    def spy_acquire(source, url, lang, workdir, whisper):
+    def spy_acquire(source, url, lang, workdir, whisper, vocabulary=None):
         seen["lang"] = lang
         return ([{"start": 0.0, "end": 10.0, "text": "hi"}], "manual")
 
@@ -642,7 +642,7 @@ def test_run_pipeline_passes_source_lang(monkeypatch, tmp_path):
         cli, "pick_source",
         lambda m, prefer="auto": {"kind": "manual", "lang": "de"})
 
-    def spy_acquire(source, url, lang, workdir, whisper):
+    def spy_acquire(source, url, lang, workdir, whisper, vocabulary=None):
         seen["lang"] = lang
         return ([{"start": 0.0, "end": 10.0, "text": "x"}], "manual")
 

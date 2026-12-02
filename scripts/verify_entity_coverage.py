@@ -58,7 +58,9 @@ MIN_ALIGN_SCORE = 0.60
 NUM_UNIT = re.compile(
     r"\d+(?:\.\d+)?\s*(?:%|％|億|萬|千|美元|美金|元|倍|個百分點|兆)"
 )
-CN_PCT = re.compile(r"(?:百分之)\s*([零一二三四五六七八九十百點]+)")
+# 「百分之十二」與「百分之12」都要抓 —— _cn_to_arabic 會先把十二轉成 12，
+# 所以這裡的捕獲群要同時接受中文與阿拉伯數字。
+CN_PCT = re.compile(r"(?:百分之)\s*([零一二三四五六七八九十百點]+|\d+(?:\.\d+)?)")
 CN_NUM = {
     "零": 0, "一": 1, "二": 2, "三": 3, "四": 4, "五": 5,
     "六": 6, "七": 7, "八": 8, "九": 9, "十": 10,
@@ -76,11 +78,13 @@ KNOWN_ORGS = re.compile(
 
 
 def _cn_to_int(text: str) -> int | None:
-    """「十七」→ 17、「二十」→ 20。只處理常用的百位以內。"""
+    """「十七」→ 17、「二十」→ 20、已轉過的「12」→ 12。"""
     if not text:
         return None
-    if text.isdigit():
+    try:
         return int(text)
+    except ValueError:
+        pass
     current = 0
     for ch in text:
         if ch in CN_NUM:
@@ -94,8 +98,90 @@ def _cn_to_int(text: str) -> int | None:
     return current or None
 
 
+# 中文數字：一二三四五六七八九十百千萬億。逐字稿常見「十七美元」「兩成」，
+# 摘要會寫「17 美元」。不做這層轉換，「十七」與「17」永遠對不上，
+# 精確率會誤報成「摘要沒有來源的數字」。
+_CN_DIGITS = "零一二三四五六七八九十百千萬億"
+_CN_ARABIC_MAP = {
+    "零": "0", "一": "1", "二": "2", "三": "3", "四": "4",
+    "五": "5", "六": "6", "七": "7", "八": "8", "九": "9",
+    "十": "10", "百": "100", "千": "1000", "萬": "10000", "億": "100000000",
+}
+# 「九點二億」這種小數：點（或点）當小數點，兩邊都是中文數字。
+# 先處理小數，再處理整數序列 —— 反過來「九點二億」會被切成「九」+「二億」。
+_CN_DECIMAL = re.compile(
+    r"([零一二三四五六七八九])\s*[點点]\s*([零一二三四五六七八九]+)"
+)
+_CN_NUM_SEQ = re.compile(f"[{_CN_DIGITS}]{{2,}}")
+
+
+def _cn_to_arabic(text: str) -> str:
+    """把連續的中文數字片段轉成阿拉伯數字。
+
+    「十七」→「17」、「二十四」→「24」、「兩成」不動（成不是數字）。
+
+    只處理獨立的數字片段，不跨字轉換 —— 「一把」不會變「1把」，
+    因為單一中文字不構成數字序列（需要至少兩個字）。
+    """
+    def decimal_repl(m: re.Match) -> str:
+        whole = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4,
+                 "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}[m.group(1)]
+        frac = "".join(str({"零": 0, "一": 1, "二": 2, "三": 3, "四": 4,
+                            "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}[c])
+                       for c in m.group(2))
+        return f"{whole}.{frac}"
+    text = _CN_DECIMAL.sub(decimal_repl, text)
+
+    def repl(m: re.Match) -> str:
+        seq = m.group(0)
+        n = _cn_to_int_seq(seq)
+        return str(n) if n is not None else seq
+    return _CN_NUM_SEQ.sub(repl, text)
+
+
+def _cn_to_int_seq(seq: str) -> int | None:
+    """把「十七」「一百二十三」「五千六百」解析成整數。
+
+    中文數字是「位數累加」：十七 = 10 + 7，一百二十三 = 100 + 20 + 3。
+    逐字賦值會把「十」的 10 覆蓋掉（十七 → 7），這是第一版的錯誤。
+    """
+    if not seq:
+        return None
+
+    digits = {"零": 0, "一": 1, "二": 2, "三": 3, "四": 4,
+              "五": 5, "六": 6, "七": 7, "八": 8, "九": 9}
+    units = {"十": 10, "百": 100, "千": 1000}
+    big_units = {"萬": 10000, "億": 100000000}
+
+    total = 0       # 已完成的「萬/億」段
+    section = 0     # 當前段內的累積值
+    pending = 0     # 剛讀到、還沒乘上位數的數字
+
+    for ch in seq:
+        if ch in digits:
+            pending = digits[ch]
+        elif ch in units:
+            section += max(pending, 1) * units[ch]
+            pending = 0
+        elif ch in big_units:
+            section += pending
+            total += max(section, 1) * big_units[ch]
+            section = 0
+            pending = 0
+        else:
+            return None
+
+    result = total + section + pending
+    return result if result else None
+
+
 def extract_entities(text: str) -> dict[str, list[str]]:
-    """回 {"hard": [數字], "name": [專有名詞]}，已去重。"""
+    """回 {"hard": [數字], "name": [專有名詞]}，已去重。
+
+    先把中文數字轉成阿拉伯數字（十七→17），再抽實體。不做這層，
+    「十七美元」與「17美元」會被當成不同的東西。
+    """
+    text = _cn_to_arabic(text)
     hard: list[str] = []
     for m in NUM_UNIT.finditer(text):
         hard.append(re.sub(r"\s+", "", m.group(0)))
@@ -181,6 +267,7 @@ def _split_by_numbers(sentence: str) -> list[tuple[str, list[str]]]:
     for chunk in chunks:
         if not chunk.strip():
             continue
+        chunk = _cn_to_arabic(chunk)
         nums = [re.sub(r"\s+", "", m.group(0))
                 for m in NUM_UNIT.finditer(chunk)]
         nums += [f"{n}%" for m in CN_PCT.finditer(chunk)
@@ -202,7 +289,9 @@ def precision_conflicts(summary: str, transcript: str
     只能列出來請人看。
     """
     sents = split_sentences(summary)
-    tr_sents = split_sentences(transcript)
+    # 逐字稿端也要轉：摘要寫「17美元」、逐字稿寫「十七美元」時，只轉一邊
+    # 等於永遠比對失敗。實測 9 個「不一致」裡有 7 個是這個原因。
+    tr_sents = split_sentences(_cn_to_arabic(transcript))
     if not sents or not tr_sents:
         return [], [], []
 

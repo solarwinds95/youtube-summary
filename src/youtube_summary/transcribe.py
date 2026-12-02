@@ -7,6 +7,7 @@ provenance 標記由呼叫端負責；本模組只保證回傳結構不含 prove
 from __future__ import annotations
 
 import json
+import re
 import os
 import subprocess
 from pathlib import Path
@@ -30,10 +31,30 @@ def _mlx_asr_python_default() -> str:
 _MLX_ASR_SCRIPT = '''
 import json, sys
 import mlx_whisper
-r = mlx_whisper.transcribe(sys.argv[1], language="zh")
+prompt = sys.argv[2] if len(sys.argv) > 2 else ""
+r = mlx_whisper.transcribe(sys.argv[1], language="zh",
+                           initial_prompt=prompt or None)
 out = [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in r.get("segments", [])]
 print(json.dumps(out, ensure_ascii=False))
 '''
+
+
+def _build_initial_prompt(vocabulary: list[str]) -> str:
+    """組 whisper 的 initial_prompt。
+
+    whisper 沒有 zh-tw 語言碼，繁體字形只能靠 prompt 引導；這是 MEMORY.md
+    記載的既有做法，但先前只寫在 CLI 參數裡，程式路徑完全沒用。
+
+    專有名詞清單來自影片標題——中文財經影片的標題幾乎一定會提到主要
+    公司或產品（Gemini、Google），把那些字餵進去能降低 ASR 把
+    Gemini 聽成 Germanai 這類錯誤。實測 Germanai、MASKER、DiMai 三個
+    錯字都是這樣來的，摘要模型照抄，讀者看到的是錯的人名。
+    """
+    base = "以下是繁體中文的對話內容，請使用繁體中文輸出。"
+    words = [w.strip() for w in vocabulary if w and w.strip()]
+    if not words:
+        return base
+    return f"{base}可能出現的專有名詞：{'、'.join(words)}。"
 
 
 def _mlx_asr_python() -> str:
@@ -48,14 +69,28 @@ def _mlx_asr_python() -> str:
     return py
 
 
-def _run_whisper(seg: Path) -> list[dict]:
+# 影片標題裡的英文專有名詞。至少 3 個字元，避免把 AI、US 這類兩碼縮寫
+# 餵給 whisper —— 太短的字會讓模型在不相關的地方也硬塞進去。
+_VOCAB_RE = re.compile(r"[A-Za-z][A-Za-z0-9.\-]{2,}")
+
+
+def extract_vocabulary(title: str) -> list[str]:
+    """從影片標題抽英文專有名詞，給 whisper 當 initial_prompt 的提示。
+
+    只抽英文：中文的專有名詞 whisper 本來就聽得比較準，出錯的多是
+    Gemini → Germanai、DeepMind → DiMai 這種英轉音的案例。
+    """
+    return sorted(set(_VOCAB_RE.findall(title or "")))
+
+
+def _run_whisper(seg: Path, initial_prompt: str = "") -> list[dict]:
     """對單一分段跑 mlx_whisper，回傳該段內相對時間的 rows。
 
     每行：{"start": float, "end": float, "text": str}，時間為相對於該段開頭的秒數。
     """
     py = _mlx_asr_python()
     result = subprocess.run(
-        [py, "-c", _MLX_ASR_SCRIPT, str(seg)],
+        [py, "-c", _MLX_ASR_SCRIPT, str(seg), initial_prompt],
         capture_output=True,
         text=True,
         timeout=600,
@@ -240,7 +275,8 @@ def _has_audio_track(audio: Path) -> bool:
     return bool(probe.stdout.strip())
 
 
-def _transcribe_one(seg: Path, seg_index: int, segment_sec: int) -> list[dict]:
+def _transcribe_one(seg: Path, seg_index: int, segment_sec: int,
+                    vocabulary: list[str] | None = None) -> list[dict]:
     """轉錄單一分段，加上時間偏移並套用 to_taiwan()。
 
     rows 來自 _run_whisper，時間為相對於該段開頭的秒數；
@@ -252,7 +288,7 @@ def _transcribe_one(seg: Path, seg_index: int, segment_sec: int) -> list[dict]:
         raise NoAudioTrack(f"檔案無音軌：{seg.name}")
     if _is_silent(seg):
         return []
-    rows = _run_whisper(seg)
+    rows = _run_whisper(seg, _build_initial_prompt(vocabulary or []))
     if not any(r["text"].strip() for r in rows):
         return []
     offset = seg_index * segment_sec
@@ -264,7 +300,8 @@ def _transcribe_one(seg: Path, seg_index: int, segment_sec: int) -> list[dict]:
     ]
 
 
-def transcribe(audio: Path, workdir: Path, segment_sec: int = 600) -> list[dict]:
+def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
+               vocabulary: list[str] | None = None) -> list[dict]:
     """轉錄音檔，支援分段。
 
     回傳 [{"start": float, "end": float, "text": str}]，時間軸為相對
@@ -290,7 +327,7 @@ def transcribe(audio: Path, workdir: Path, segment_sec: int = 600) -> list[dict]
         else:
             segs = _split(audio, workdir, segment_sec)
         for i, seg in enumerate(segs):
-            out.extend(_transcribe_one(seg, i, segment_sec))
+            out.extend(_transcribe_one(seg, i, segment_sec, vocabulary))
     except NoAudioTrack:
         return []
     finally:
