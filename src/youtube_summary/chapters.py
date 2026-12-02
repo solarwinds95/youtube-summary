@@ -20,6 +20,26 @@ def _fmt_hms(sec: float) -> str:
     return f"{h:02d}:{m:02d}:{s:02d}"
 
 
+# 片段自帶的時間戳前綴。whisper 轉錄會留 `[0.0]`、VTT 行內標記會留
+# `[00:00:12.616]` 或 `<00:00:12.616>`。留著會跟 _timed_text 加的那層
+# 疊成 `[00:00:12] [00:00:12.616] ...`，模型看到兩層時間戳會先複述整份
+# 逐字稿再開始分析（實測單章 200 秒仍未進摘要）。
+_LEADING_STAMP = re.compile(
+    r"^\s*(?:\[\s*\d+(?:\.\d+)?\s*\]|"
+    r"\[\s*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*\]|"
+    r"<\s*\d{1,2}:\d{2}(?::\d{2})?(?:\.\d+)?\s*>)"
+)
+
+
+def _strip_leading_stamp(text: str) -> str:
+    """剝掉片段開頭的時間戳，只留一句話。
+
+    只剝「開頭」那一層：內容中間的 `[示意圖]` 這類標註是原文的一部分，
+    動它會改變語意。
+    """
+    return _LEADING_STAMP.sub("", text, count=1).lstrip()
+
+
 def _timed_text(segments: list[dict]) -> str:
     """把逐字稿片段串成「[hh:mm:ss] 句子」的形式，給摘要 LLM 看。
 
@@ -31,7 +51,10 @@ def _timed_text(segments: list[dict]) -> str:
     時間戳用「] 」(右括號加一個空格) 與句子隔開，讓 LLM 一眼看出句子起點；
     句子之間不再加分隔符，這樣把時間戳正則移除後還原逐字稿，內容一字不差。
     """
-    return "".join(f"[{_fmt_hms(seg['start'])}] {seg['text']}" for seg in segments)
+    return "".join(
+        f"[{_fmt_hms(seg['start'])}] {_strip_leading_stamp(seg['text'])}"
+        for seg in segments
+    )
 
 
 def _find_transcript_index(time_sec: float, transcript: list[dict]) -> int:

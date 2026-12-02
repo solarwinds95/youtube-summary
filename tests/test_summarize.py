@@ -296,12 +296,19 @@ def test_chapter_prompt_does_not_invite_absence_reporting():
     assert "不要列出「沒有什麼」" in p
 
 
-def test_chapter_prompt_mentions_numbers_conditionally():
-    """數字要求必須是條件句（若有就寫），不是命令句。"""
+def test_chapter_prompt_mentions_numbers_unconditionally():
+    """數字要求改為命令句：逐字稿有的每一個數字都要保留。
+
+    舊版是「若有就照原樣寫進摘要」（條件句），實測模型把它讀成「有就寫、
+    沒有就算了」，結果 19 個硬事實只留下 9 個。改成命令句並明列不可改寫、
+    不可模糊化。範例數字仍然不能出現在 prompt 裡 —— 模型會把它當成
+    「應該要有的項目」而回報缺失。
+    """
     from youtube_summary.summarize import _build_chapter_prompt
 
     p = _build_chapter_prompt({"title": "T", "text": "x"}, "en")
-    assert "若有就照原樣寫進摘要" in p
+    assert "每一個數字" in p
+    assert "不可模糊化" in p
     assert "2020 年" not in p, "範例讓模型把它當檢查項目，應該移除"
 
 
