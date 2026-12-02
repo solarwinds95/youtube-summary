@@ -126,34 +126,6 @@ def test_chapter_two_columns_when_en_present():
     assert "English chapter summary." in html
 
 
-def test_chapter_with_frame_contains_img():
-    ch = dict(_chapter(1), frames=["/Volumes/x/frames/ch01.jpg"])
-    html = _render_chapter_pair(ch)
-    assert '<img' in html
-    assert "file://" in html
-
-
-def test_chapter_renders_every_frame_with_its_note():
-    """一章多張圖：每張都要出現，且說明緊接在它所屬的圖之後。
-
-    需求變更：舊契約每章只顯示第一張，導致說明條數（3）與圖（1）對不上。
-    變異保護：若把 frames 迴圈改回只取第一張，第二張圖與第二條說明都不見。
-    """
-    ch = dict(_chapter(1),
-              frames=["/Volumes/x/a.jpg", "/Volumes/x/b.jpg"])
-    html = _render_chapter_pair(ch, descriptions=["說明一。", "說明二。"])
-
-    assert html.count("<img") == 2, f"只渲染了 {html.count('<img')} 張"
-    assert html.index("a.jpg") < html.index("說明一。"), "說明一不在圖一之後"
-    assert html.index("b.jpg") < html.index("說明二。"), "說明二不在圖二之後"
-
-
-def test_chapter_without_frames_keeps_notes():
-    """沒有圖但有說明時，說明不能被丟掉（--no-frames 或抽幀全失敗）。"""
-    html = _render_chapter_pair(_chapter(1), descriptions=["只有說明。"])
-    assert "只有說明。" in html
-
-
 def test_chapter_without_frame_no_img():
     html = _render_chapter_pair(_chapter(1))
     assert "<img" not in html
@@ -185,9 +157,7 @@ def test_render_pdf_produces_file(tmp_path):
     chapters = [_chapter(1), _chapter(2)]
     out = render_pdf(
         _summary(chapters),
-        _meta(),
-        frames=None,
-        outdir=tmp_path,
+        _meta(), outdir=tmp_path,
     )
     assert out.exists()
     assert out.is_absolute()
@@ -198,9 +168,7 @@ def test_render_pdf_extractable_text(tmp_path):
     chapters = [_chapter(1), _chapter(2)]
     out = render_pdf(
         _summary(chapters),
-        _meta(),
-        frames=None,
-        outdir=tmp_path,
+        _meta(), outdir=tmp_path,
     )
     try:
         result = subprocess.run(
@@ -218,9 +186,7 @@ def test_render_pdf_meta_missing_id_raises():
     with pytest.raises(PDFError):
         render_pdf(
             _summary([_chapter(1)]),
-            {"title": "x"},
-            frames=None,
-            outdir="/tmp",
+            {"title": "x"}, outdir="/tmp",
         )
 
 
@@ -228,9 +194,7 @@ def test_render_pdf_empty_chapters_raises(tmp_path):
     with pytest.raises(PDFError):
         render_pdf(
             _summary([]),
-            _meta(),
-            frames=None,
-            outdir=tmp_path,
+            _meta(), outdir=tmp_path,
         )
 
 
@@ -243,7 +207,7 @@ def test_toc_has_page_numbers(tmp_path: Path) -> None:
     summary = {"overall": "總結", "provenance": "manual", "chapters": [
         {"index": i, "title": f"章節{i+1}", "start": i*100.0, "end": (i+1)*100.0,
          "text": "x", "zh": f"第{i+1}章摘要。", "en": None} for i in range(3)]}
-    pdf = render_pdf(summary, meta, None, tmp_path)
+    pdf = render_pdf(summary, meta, outdir=tmp_path)
     try:
         out = subprocess.run(["pdftotext", "-layout", str(pdf), "-"],
                               capture_output=True, text=True, timeout=120)

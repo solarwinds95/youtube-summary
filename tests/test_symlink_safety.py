@@ -334,7 +334,7 @@ def _run_main(outdir: Path, monkeypatch, allowed_root: Path) -> int:
     # 不測 yt-dlp，所以替身化。
     monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": VID, "title": "symlink-safety"})
 
-    def fake_run(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
+    def fake_run(url, opts, tmp_dir, out_dir, *, wanted):
         Path(tmp_dir).mkdir(parents=True, exist_ok=True)
         md = render_markdown(_summary(), _meta(), outdir=Path(out_dir))
         return {"md": md, "pdf": None, "html": None}

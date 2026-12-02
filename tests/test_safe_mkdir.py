@@ -1,8 +1,6 @@
 """安全-4：目錄建立不得經由 symlink。
 
 守的突變：
-  M1  frame 輸出目錄是 symlink（frames/<vid>/ 指向外部）→ extract_frames 必須拒絕
-  M2  frame 章節子目錄是 symlink（frames/<vid>/ch000/ 指向外部）→ 必須拒絕
   M4  frame 輸出目錄正常 → 必須能寫（正對照，防止修過頭）
   A5  outdir 本身是 symlink（合法用法）→ 必須能寫
 
@@ -10,12 +8,16 @@
 `link -> outside` 時呼叫 `link/ch000` 的 mkdir，會在 outside 底下建立目錄，
 之後抽出的每一張圖都寫進外部。`_safe_write_path` 只看最後一個路徑元件，
 看不到父層的 symlink，所以這條路徑過去完全沒有防護。
+
+2026-12-02：原本整檔被「移除抽幀」的子代理刪掉。檔內 8 條裡有 6 條
+守的是 `_safe_mkdir`（仍在 local_guard.py:258 使用，fetch.py 與
+render_md.py 都叫它），只有 2 條測 extract_frames。這裡保留 _safe_mkdir
+的 6 條，抽幀的 2 條不再需要。
 """
 
 import pytest
 
 from youtube_summary.errors import FetchError
-from youtube_summary.frames import extract_frames
 from youtube_summary.local_guard import _safe_mkdir
 
 
@@ -82,38 +84,3 @@ def test_safe_mkdir_allows_symlinked_root(tmp_path):
     got = _safe_mkdir(out_link / "sub", root=out_link)
     assert (real_out / "sub").is_dir()
     assert got == out_link / "sub"
-
-
-def test_extract_frames_rejects_symlinked_frames_dir(tmp_path):
-    """frames/<vid>/ 是 symlink → extract_frames 拒絕。守 M1。"""
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    out = tmp_path / "out"
-    (out / "frames").mkdir(parents=True)
-    (out / "frames" / "vid1").symlink_to(outside)
-
-    video = tmp_path / "v.mp4"
-    video.write_bytes(b"not a real video")
-
-    with pytest.raises(FetchError, match="symlink"):
-        extract_frames(video, [1.0], out / "frames" / "vid1" / "ch000", root=out)
-
-    assert list(outside.iterdir()) == [], "外部目錄不該收到任何幀"
-
-
-def test_extract_frames_rejects_symlinked_chapter_dir(tmp_path):
-    """frames/<vid>/ch000/ 是 symlink → extract_frames 拒絕。守 M2。"""
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    out = tmp_path / "out"
-    ch_dir_parent = out / "frames" / "vid1"
-    ch_dir_parent.mkdir(parents=True)
-    (ch_dir_parent / "ch000").symlink_to(outside)
-
-    video = tmp_path / "v.mp4"
-    video.write_bytes(b"not a real video")
-
-    with pytest.raises(FetchError, match="symlink"):
-        extract_frames(video, [1.0], ch_dir_parent / "ch000", root=out)
-
-    assert list(outside.iterdir()) == [], "外部目錄不該收到任何幀"

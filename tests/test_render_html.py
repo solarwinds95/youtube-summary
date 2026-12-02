@@ -1,6 +1,5 @@
 """測試 render_html（ticket 12）。純字串處理，不開瀏覽器。"""
 
-from pathlib import Path
 
 import pytest
 
@@ -245,7 +244,7 @@ def _summary_full(chapters=None, overall="這是一句話總結。"):
 def test_render_html_creates_file(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     assert p.exists()
     assert p.stat().st_size > 2048
 
@@ -253,7 +252,7 @@ def test_render_html_creates_file(tmp_path):
 def test_render_html_has_doctype(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert txt.startswith("<!DOCTYPE html>")
 
@@ -261,7 +260,7 @@ def test_render_html_has_doctype(tmp_path):
 def test_render_html_has_lang(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert 'lang="zh-Hant"' in txt
 
@@ -269,7 +268,7 @@ def test_render_html_has_lang(tmp_path):
 def test_render_html_has_article(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert "<article>" in txt
 
@@ -277,7 +276,7 @@ def test_render_html_has_article(tmp_path):
 def test_render_html_section_count_matches_chapters(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert txt.count("<section") == len(summary["chapters"])
 
@@ -285,7 +284,7 @@ def test_render_html_section_count_matches_chapters(tmp_path):
 def test_render_html_no_script(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert "<script" not in txt
 
@@ -294,20 +293,20 @@ def test_render_html_empty_chapters_raises(tmp_path):
     meta = _meta_full()
     summary = {"chapters": [], "provenance": "auto", "overall": "總結。"}
     with pytest.raises(RenderError):
-        render_html(summary, meta, None, tmp_path)
+        render_html(summary, meta, outdir=tmp_path)
 
 
 def test_render_html_missing_id_raises(tmp_path):
     meta = {"title": "無 ID"}
     summary = _summary_full()
     with pytest.raises(RenderError):
-        render_html(summary, meta, None, tmp_path)
+        render_html(summary, meta, outdir=tmp_path)
 
 
 def test_render_html_title_escaped(tmp_path):
     meta = _meta_full(title='<script>alert(1)</script> 標題')
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert "&lt;script&gt;" in txt
     assert "<script" not in txt
@@ -316,7 +315,7 @@ def test_render_html_title_escaped(tmp_path):
 def test_render_html_has_dark_mode_css(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert "@media (prefers-color-scheme: dark)" in txt
 
@@ -324,7 +323,7 @@ def test_render_html_has_dark_mode_css(tmp_path):
 def test_render_html_has_breakpoints(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert "@media (max-width: 768px)" in txt
     assert "@media (min-width: 1200px)" in txt
@@ -333,7 +332,7 @@ def test_render_html_has_breakpoints(tmp_path):
 def test_render_html_has_viewport(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert 'name="viewport"' in txt
 
@@ -341,7 +340,7 @@ def test_render_html_has_viewport(tmp_path):
 def test_render_html_has_description(tmp_path):
     meta = _meta_full()
     summary = _summary_full(overall="這是總結內容。")
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert 'name="description"' in txt
     assert "這是總結內容。" in txt
@@ -350,7 +349,7 @@ def test_render_html_has_description(tmp_path):
 def test_render_html_has_og_title(tmp_path):
     meta = _meta_full()
     summary = _summary_full()
-    p = render_html(summary, meta, None, tmp_path)
+    p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
     assert 'property="og:title"' in txt
 
@@ -380,51 +379,3 @@ def test_desktop_two_column_order(tmp_path):
         f"兩欄順序沒有明確控制：{desktop_block!r}"
     )
 
-
-# ── frames 必須真的進 HTML ──────────────────────────────
-
-def test_html_includes_frame_images(tmp_path):
-    """有 frames 時，每章要有一張 <img>。"""
-    from youtube_summary.render_html import render_html
-
-    meta = {"id": "abc12345678", "title": "T", "duration": 60, "channel": "c"}
-    summary = {
-        "overall": "總結",
-        "chapters": [
-            {"title": "A", "start": 0, "end": 30, "zh": "甲", "en": None, "lang": "zh-TW"},
-        ],
-    }
-    frames = [tmp_path / "frame_1.0.jpg"]
-    out = render_html(summary, meta, frames=[[f] for f in frames], outdir=tmp_path)
-
-    html = out.read_text(encoding="utf-8")
-    assert "<img" in html, "HTML 沒有圖片"
-    assert "frame_1.0.jpg" in html, "圖片檔名沒有出現在 HTML"
-    assert "frames/frame_1.0.jpg" in html, "圖片路徑應相對於 HTML"
-
-
-def test_html_without_frames_has_no_images(tmp_path):
-    """frames=None 時不該有 <img>（不能憑空造圖片）。"""
-    from youtube_summary.render_html import render_html
-
-    meta = {"id": "abc12345678", "title": "T", "duration": 60, "channel": "c"}
-    summary = {
-        "overall": "總結",
-        "chapters": [
-            {"title": "A", "start": 0, "end": 30, "zh": "甲", "en": None, "lang": "zh-TW"},
-        ],
-    }
-    out = render_html(summary, meta, frames=None, outdir=tmp_path)
-
-    assert "<img" not in out.read_text(encoding="utf-8")
-
-
-def test_frame_filename_with_quote_is_escaped():
-    """檔名含雙引號不能破壊 src 屬性。"""
-
-    from youtube_summary.render_html import _build_chapter_section
-
-    ch = {"title": "T", "start": 0, "end": 1, "zh": "中", "en": None, "lang": "zh-TW"}
-    out = _build_chapter_section(ch, 1, frames=[Path('a b"c.jpg')])
-
-    assert 'src="frames/a b&quot;c.jpg"' in out, out

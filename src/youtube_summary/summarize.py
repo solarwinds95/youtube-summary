@@ -19,10 +19,6 @@ from .render_common import is_chinese_lang, strip_fence
 # 4000 實測會在 finish_reason=length 被截斷成空 content。
 _SUMMARIZE_MAX_TOKENS = 10000
 
-# 一章最多幾張圖。不是美學上限，是總量控制：抽幀與 PDF 都隨張數線性變貴，
-# 而一章 8 個以上的獨立視覺重點其實很少見（實測 99 分鐘影片每章 2-4 個）。
-MAX_VISUAL_POINTS = 8
-
 # 「[hh:mm:ss] 」→ 只取時間部分。容忍前後空白與缺秒的形式（LLM 偶爾回 mm:ss）。
 _TIMESTAMP_RE = re.compile(r"^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})\s*$")
 
@@ -135,16 +131,6 @@ def _build_chapter_prompt(chapter: dict, lang: str) -> str:
         "請輸出一個 JSON 物件，只有兩個欄位：",
         '  "summary"：這段內容的重點整理，使用台灣用詞。長度由內容決定，'
         "不設句數上限。",
-        '  "visual_points"：這段話裡值得截圖說明的重點，陣列，每項兩個欄位：',
-        '      "t"：該重點在影片中的時間，格式 hh:mm:ss（照逐字稿上的時間寫，不要自己換算）。',
-        '      "note"：一句話說明這個重點，15–30 字，句尾加句號。',
-        "",
-        "visual_points 的規則：",
-        f"- 最多 {MAX_VISUAL_POINTS} 項。",
-        "- 只挑「畫面上有東西可看」的重點：圖表、簡報、產品畫面、示範操作、"
-        "具體的人物發言。純口述、沒有對應畫面的內容不要列。",
-        "- 若整段都沒有可看的畫面，visual_points 給空陣列 []。",
-        "- 時間必須落在這一章的時間範圍內，不要寫到別章的時間。",
         "",
         "summary 的規則：",
         "- 逐字稿裡出現的每一個數字（年份、金額、人數、百分比、倍數）都必須"
@@ -163,30 +149,9 @@ def _build_chapter_prompt(chapter: dict, lang: str) -> str:
     ])
 
 
-def _parse_hms(value: object) -> float | None:
-    """把 hh:mm:ss / mm:ss 轉成秒數。看不懂就回 None（呼叫端據此丟棄）。"""
-    if not isinstance(value, str):
-        return None
-    m = _TIMESTAMP_RE.match(value)
-    if m is None:
-        return None
-    h = int(m.group(1) or 0)
-    mi = int(m.group(2))
-    se = int(m.group(3))
-    return float(h * 3600 + mi * 60 + se)
 
-
-def _parse_summary_json(raw_text: str, chapter_start: float,
-                        chapter_end: float) -> tuple[str, list[tuple[float, str]]]:
-    """解析摘要 JSON，回 (summary, [(秒數, 說明)])。
-
-    三種東西會被丟掉，因為它們都會讓後面的抽幀產生一張無用的截圖：
-      - 時間寫成看不懂的格式（不猜、不補 0）
-      - 時間落在章節範圍外（會抓到別章或影片外的畫面）
-      - 說明是空白（那張圖沒有任何資訊價值）
-
-    張數上限在最後套用，保留 LLM 給的順序（它照重要性排）。
-    """
+def _parse_summary_json(raw_text: str) -> str:
+    """解析摘要 JSON，回 summary 字串。"""
     text = strip_fence(raw_text)
     try:
         data = json.loads(text)
@@ -200,36 +165,17 @@ def _parse_summary_json(raw_text: str, chapter_start: float,
     if not isinstance(summary, str) or not summary.strip():
         raise SummaryError("摘要 JSON 缺少 summary 欄位")
 
-    raw_points = data.get("visual_points")
-    points: list[tuple[float, str]] = []
-    if isinstance(raw_points, list):
-        for item in raw_points:
-            if not isinstance(item, dict):
-                continue
-            sec = _parse_hms(item.get("t"))
-            note = item.get("note")
-            if sec is None or not isinstance(note, str) or not note.strip():
-                continue
-            if not (chapter_start <= sec <= chapter_end):
-                continue
-            points.append((sec, note.strip()))
-
-    return summary.strip(), points[:MAX_VISUAL_POINTS]
+    return summary.strip()
 
 
-def _summarize_and_points(chapter: dict, prompt: str,
-                          llm_call: Callable[[str], str]
-                          ) -> tuple[str, list[tuple[float, str]]]:
-    """摘要 + 視覺重點，JSON 解析失敗就重試一次。
+def _summarize_chapter(prompt: str, llm_call: Callable[[str], str]) -> str:
+    """產生中文摘要；JSON 解析失敗就重試一次。
 
     兩次都失敗時拋錯而不是退化成「只有摘要」：靜默退化會讓使用者拿到
     一份沒有圖的文件，卻無從得知模型其實沒照格式回答。寧可大聲失敗。
 
     重試前把原始回覆附在 prompt 裡，讓模型看到自己剛才輸出了什麼。
     """
-    start = float(chapter.get("start", 0) or 0)
-    end = float(chapter.get("end", 0) or 0)
-
     first_err: SummaryError | None = None
     for attempt in range(2):
         if attempt == 0:
@@ -246,7 +192,7 @@ def _summarize_and_points(chapter: dict, prompt: str,
             first_err = SummaryError("摘要為空字串")
             continue
         try:
-            zh, points = _parse_summary_json(raw, start, end)
+            zh = _parse_summary_json(raw)
         except SummaryError as e:
             first_err = e
             continue
@@ -263,7 +209,7 @@ def _summarize_and_points(chapter: dict, prompt: str,
         if not cleaned:
             first_err = SummaryError("摘要去掉評價句後為空")
             continue
-        return cleaned, points
+        return cleaned
 
     raise first_err or SummaryError("摘要重試後仍失敗")
 
@@ -359,12 +305,11 @@ def summarize_chapter(chapter: dict, lang: str,
     want_english = not is_chinese_lang(lang)
     prompt = _build_chapter_prompt(chapter, lang)
 
-    zh, visual_points = _summarize_and_points(chapter, prompt, llm_call)
+    zh = _summarize_chapter(prompt, llm_call)
 
     result = dict(chapter)
     result["lang"] = lang
     result["zh"] = zh
-    result["visual_points"] = visual_points
     result["en"] = None
 
     if want_english:

@@ -21,7 +21,7 @@ def main_env(monkeypatch):
 
     used: list[tuple[str, list[str]]] = []
 
-    def fake_run(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
+    def fake_run(url, opts, tmp_dir, out_dir, *, wanted):
         used.append(("pipeline", list(wanted)))
         return {"md": Path(out_dir) / "stub.md", "pdf": None, "html": None}
 
@@ -36,7 +36,6 @@ def main_env(monkeypatch):
     monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
     monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: 0)
     monkeypatch.setattr(cli, "_check_disk_space", lambda *a, **k: None)
-    monkeypatch.setattr(cli, "verify_vision_env", lambda *a, **k: None)
     monkeypatch.setattr(cli, "run_pipeline", fake_run)
     monkeypatch.setattr(cli, "finish_pipeline", fake_finish)
     return used

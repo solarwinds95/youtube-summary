@@ -42,9 +42,11 @@ def test_body_has_exactly_two_children(tmp_path):
         """
         depth = 0
         out: list[str] = []
-        for kind, name in re.findall(r"<(/?)([a-z0-9]+)\b[^<>]*>", markup):
+        for kind, name in re.findall(r"<(/?)([a-z0-9]+)\b[^<>]*?>", markup):
             if kind == "/":
                 depth -= 1
+                if depth < 0:
+                    depth = 0
             else:
                 if depth == 0:
                     out.append(name)

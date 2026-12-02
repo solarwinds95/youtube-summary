@@ -39,16 +39,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="覆蓋已存在的輸出")
     parser.add_argument("-y", "--yes", dest="yes", action="store_true",
                         help="對長影片警告跳過確認")
-    # 預設「不抽幀」。2026-12-02 實測：抽幀會呼叫視覺模型，與摘要呼叫的
-    # 文字模型搶同一台機器，14.8 分鐘影片因此跑到 26 分鐘後逾時。
-    # 截圖不是預設需求，要圖時明確加 --frames。
-    parser.add_argument("--frames", dest="no_frames", action="store_false",
-                        default=True,
-                        help="抽幀並描述畫面（預設不抽，只產文字摘要）")
-    parser.add_argument("--no-frames", dest="no_frames", action="store_false",
-                        help=argparse.SUPPRESS)
     parser.add_argument("--no-describe", dest="no_describe", action="store_true",
-                        help="不呼叫視覺模型描述畫面（仍驗環境）")
+                        help="不呼叫視覺模型描述畫面")
     parser.add_argument("--whisper", dest="whisper", action="store_true",
                         help="強制用本地轉錄（忽略現有字幕）")
     parser.add_argument("--lang", dest="lang", default="zh-TW",
@@ -83,18 +75,6 @@ def parse_formats(raw: str) -> list[str]:
     return result
 
 
-
-def should_check_vision(opts, missing: list[str]) -> bool:
-    """要不要做視覺流程（驗環境 + 抽幀 + 描述）。
-
-    main() 算一次，結果連同 missing 傳給 run_pipeline；run_pipeline 不另行判斷。
-    missing 是必傳參數，沒有預設值：兩處各算一次就會分岔。
-    例：md 缺、pdf 已存在時，若 run_pipeline 只看請求格式，
-    就會誤判要抽幀並覆寫既有 pdf。
-    """
-    if opts.get("no_frames"):
-        return False
-    return "pdf" in missing or "html" in missing
 
 
 def _check_disk_space(path: Path, required_mb: int = _REQUIRED_MB) -> None:
@@ -191,15 +171,11 @@ def check_existing(outdir, video_id: str, formats: list[str],
     return found, missing
 
 
-from .fetch import fetch_audio, fetch_meta, fetch_subs, fetch_video
+from .fetch import fetch_audio, fetch_meta, fetch_subs
 from .vtt import parse_vtt, pick_source
 from .transcribe import extract_vocabulary, transcribe
 from .chapters import split_chapters
 from .summarize import summarize_all
-from .frames import (
-    _has_visual_cue, allocate_frames, describe_chapter_frames,
-    extract_frames, pick_timestamps, plan_frames_from_points, verify_vision_env,
-)
 from .render_common import slugify
 from .render_md import render_markdown
 from .render_pdf import render_pdf
@@ -279,88 +255,12 @@ def _opt(opts, key: str, default=None):
     return getattr(opts, key, default)
 
 
-def _extract_and_describe(url: str, opts, chapters: list[dict], meta: dict,
-                          out_dir: Path, video_path: Path | None = None,
-                          tmp_dir: Path | None = None,
-                          ) -> tuple[list[list[Path]], list[list[str]] | None]:
-    """抽幀並描述。回 (chapter_frames, chapter_descriptions)。
-
-    chapter_frames：每章一個子清單，已濾掉抽失敗的 None。
-    chapter_descriptions：每章一個描述清單；opts["no_describe"] 時為 None。
-    opts["no_frames"] 時回 ([], None)。
-
-    run_pipeline 與 finish_pipeline 共用本函式，避免兩條路徑對
-    「每章幾張、怎麼分組、怎麼過濾 None」有不同實作。
-
-    video_path 已下載過就傳進來；否則下載到 tmp_dir（由 main() 清理）。
-    tmp_dir 也沒傳時退回 out_dir/.tmp/<影片 id>。
-    """
-    # no_frames 要在這裡守住：呼叫端可能已決定不抽幀，但傳進來的 opts 仍帶著
-    # no_frames。少了這行，--no-frames 只會跳過 verify，卻照樣下載影片與抽幀。
-    if _opt(opts, "no_frames"):
-        return [], None
-
-    frames_dir = Path(out_dir) / "frames" / str(meta["id"])
-    if video_path is None:
-        if tmp_dir is not None:
-            dl_dir = Path(tmp_dir)
-        else:
-            dl_dir = Path(out_dir) / ".tmp" / str(meta["id"])
-        video_path = fetch_video(url, dl_dir)
-
-    # 摘要階段已標出「哪個重點在第幾秒」，就照著抽。沒有 visual_points 的
-    # 章節回空清單 —— 那代表模型判斷這段沒有可看的畫面。只有在完全沒有
-    # visual_points（舊資料、或模型全部回空）時才退回均勻取點，免得整份
-    # 文件一張圖都沒有。
-    plans = plan_frames_from_points(chapters)
-    use_plan = any(plans)
-    if not use_plan:
-        cue_flags = [_has_visual_cue(c.get("text", "")) for c in chapters]
-        counts = allocate_frames(chapters, float(meta.get("duration") or 0),
-                                 cue_flags=cue_flags)
-    else:
-        counts = [len(p) for p in plans]
-
-    chapter_frames: list[list[Path]] = []
-    for i, (chapter, n) in enumerate(zip(chapters, counts)):
-        if n <= 0:
-            chapter_frames.append([])
-            continue
-        if use_plan:
-            ts = [t for t, _ in plans[i]]
-        else:
-            ts = pick_timestamps(chapter, chapter.get("text", ""), count=n)
-        # 每章一個子目錄 chNNN：不同章的圖不會因為秒數相同而互相覆蓋。
-        raw = extract_frames(video_path, ts, frames_dir / f"ch{i:03d}",
-                             root=out_dir)
-        # None 在章內過濾。章節索引仍與 counts 對齊，不會位移到別章。
-        chapter_frames.append([p for p in raw if p is not None])
-
-    if _opt(opts, "no_describe"):
-        return chapter_frames, None
-
-    # 說明直接用摘要階段標的 note：那是「這張圖為什麼值得看」，
-    # 與摘要出自同一次理解。再叫視覺模型看圖重新描述一次，會得到
-    # 兩套說法（一套對應摘要重點、一套描述畫面），讀者無從判斷哪個才準。
-    if use_plan:
-        chapter_descriptions = [
-            [note for _, note in plans[i]] for i in range(len(plans))
-        ]
-    else:
-        chapter_descriptions = [
-            describe_chapter_frames(cf) if cf else [] for cf in chapter_frames
-        ]
-    return chapter_frames, chapter_descriptions
-
 
 def run_pipeline(url: str, opts, tmp_dir, out_dir,
-                 need_visual: bool, wanted: list[str]) -> dict:
+                 wanted: list[str]) -> dict:
     """從 fetch_meta 到產出的完整流程。
 
-    need_visual 與 wanted 由 main() 判定後傳入，本函式不自行判斷：
-    兩處各算一次，就一定會分岔。
-      need_visual：要抽幀與描述（見 should_check_vision）
-      wanted：要產的格式，只含還缺的；md 一律產。
+    wanted：要產的格式，只含還缺的；md 一律產。
 
     回 {"md": Path, "pdf": Path|None, "html": Path|None}。章節為空 → CLIError。
     """
@@ -395,49 +295,32 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
 
     results: dict = {"md": None, "pdf": None, "html": None}
 
-    # md 永遠產：先早寫一份（只有文字），抽完幀再用描述覆寫。
-    # 抽幀與描述很慢，使用者不必等到最後才拿到文字摘要。
+    # md 永遠產：先寫一份文字摘要。
+
     results["md"] = render_markdown(summary, meta, outdir=out_dir)
 
-    chapter_frames: list[list[Path]] | None = None
-    chapter_descriptions: list[list[str]] | None = None
-    if need_visual:
-        # 傳「已摘要」的章節：visual_points 是摘要階段產生的，抽幀要照它給的
-        # 時間點取畫面。傳原始 chapters 會讓 plan_frames_from_points 看到空
-        # 清單，整條鏈靜默退回均勻取點 —— 圖與文字就對不上了。
-        chapter_frames, chapter_descriptions = _extract_and_describe(
-            url, opts, summarized_chapters, meta, out_dir, tmp_dir=tmp_dir)
-        # 描述為 None（--no-describe）時不重寫：早寫的那份內容已經正確。
-        if chapter_descriptions is not None:
-            results["md"] = render_markdown(
-                summary, meta, outdir=out_dir,
-                chapter_descriptions=chapter_descriptions)
 
     # 用 wanted 而非請求的全部格式：md 缺、pdf 已存在時，不重渲染既有 pdf。
-    # 重渲染會以 frames=None 覆寫既有檔，圖與描述就沒了。
+
     if "pdf" in wanted:
-        results["pdf"] = render_pdf(summary, meta, frames=chapter_frames,
-                                    chapter_descriptions=chapter_descriptions,
-                                    outdir=out_dir)
+        results["pdf"] = render_pdf(summary, meta, outdir=out_dir)
     if "html" in wanted:
-        results["html"] = render_html(summary, meta, frames=chapter_frames,
-                                      chapter_descriptions=chapter_descriptions,
-                                      outdir=out_dir)
+        results["html"] = render_html(summary, meta, outdir=out_dir)
     return results
 
 
 def finish_pipeline(url: str, opts, out_dir, video_id: str,
                     md_path: Path, wanted: list[str]) -> dict:
-    """md 已存在：補產 wanted 裡的格式（pdf/html），並把畫面描述補進既有 md。
+    """md 已存在：補產 wanted 裡的格式（pdf/html）。
 
     md_path 與 wanted 由 main() 傳入（check_existing 的結果），這裡不再 glob。
     回 {"md": Path, "pdf": Path|None, "html": Path|None}。
 
     會重跑前段（fetch_meta → acquire_transcript → split_chapters →
-    summarize_all）：抽幀需要 chapters，而既有 md 無法可靠地反解出 chapters。
+    summarize_all）：既有 md 無法可靠地反解出 chapters。
     whisper 的影片因此會轉錄兩次，是已知代價。
 
-    --no-describe 或 --no-frames 時描述為 None，不重寫既有 md（保留原內容）。
+    --no-describe 時描述為 None，不重寫既有 md（保留原內容）。
     """
     out_dir = Path(out_dir)
     tmp_dir = out_dir / ".tmp" / video_id
@@ -465,23 +348,13 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
         "provenance": provenance,
     }
 
-    chapter_frames, chapter_descriptions = _extract_and_describe(
-        url, opts, summarized_chapters, meta, out_dir, tmp_dir=tmp_dir)
 
     results: dict = {"md": md_path, "pdf": None, "html": None}
-    if chapter_descriptions is not None:
-        # out_path=md_path：標題若變了，不指定路徑會寫出新檔名，留下舊的那份。
-        results["md"] = render_markdown(summary, meta, outdir=out_dir,
-                                        out_path=md_path,
-                                        chapter_descriptions=chapter_descriptions)
+
     if "pdf" in wanted:
-        results["pdf"] = render_pdf(summary, meta, frames=chapter_frames,
-                                    chapter_descriptions=chapter_descriptions,
-                                    outdir=out_dir)
+        results["pdf"] = render_pdf(summary, meta, outdir=out_dir)
     if "html" in wanted:
-        results["html"] = render_html(summary, meta, frames=chapter_frames,
-                                      chapter_descriptions=chapter_descriptions,
-                                      outdir=out_dir)
+        results["html"] = render_html(summary, meta, outdir=out_dir)
     return results
 
 
@@ -553,15 +426,12 @@ def main(argv=None) -> int:
 
     opts = {
         "format": formats,
-        "no_frames": args.no_frames,
         "no_describe": args.no_describe,
         "force": args.force,
         "yes": args.yes,
         "whisper": args.whisper,
         "lang": args.lang,
     }
-    # 視覺流程只由 should_check_vision 判定一次；結果連同 missing 往下傳。
-    need_visual = should_check_vision(opts, missing=missing)
     need_text = "md" in missing
 
     # 成果按「日期/標題」分夾，放在 base_dir 底下：
@@ -584,11 +454,9 @@ def main(argv=None) -> int:
     keep_temp = args.keep_temp
 
     try:
-        if need_visual:
-            verify_vision_env()
         if need_text:
             result = run_pipeline(args.url, opts, tmp_root, output_dir,
-                                  need_visual=need_visual, wanted=missing)
+                                  wanted=missing)
         else:
             result = finish_pipeline(
                 args.url, opts, output_dir, video_id,
@@ -611,7 +479,7 @@ def main(argv=None) -> int:
         traceback.print_exc()
         return 1
     finally:
-        # 層 2：清理 tmp dir（除非 --keep-temp）。frames 分支也走這裡。
+        # 層 2：清理 tmp dir（除非 --keep-temp）。
         if not keep_temp:
             # 安全-1 追加：清理路徑上任一層是 symlink 就不刪（見 safe_rmtree_within）。
             safe_rmtree_within(tmp_root, base_dir)

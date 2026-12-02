@@ -82,8 +82,7 @@ def _render_header(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _render_chapter(chapter: dict, idx: int,
-                    descriptions: list[str] | None = None) -> str:
+def _render_chapter(chapter: dict, idx: int) -> str:
     title = _escape_md(str(chapter.get("title", "") or ""))
     timerange = fmt_range(
         float(chapter.get("start", 0) or 0),
@@ -102,12 +101,6 @@ def _render_chapter(chapter: dict, idx: int,
         if en:
             lines.extend(["", f"**English** — {en}"])
 
-    if descriptions:
-        lines.extend(["", "**畫面**"])
-        for d in descriptions:
-            one = " ".join(str(d).split())  # 壓成單行，避免破壞清單
-            lines.append(f"- {_escape_md(one)}")
-
     lines.append("")
     lines.append("---")
     return "\n".join(lines)
@@ -115,8 +108,7 @@ def _render_chapter(chapter: dict, idx: int,
 
 def render_markdown(summary: dict, meta: dict,
                     outdir: Path | None = None,
-                    out_path: Path | None = None,
-                    chapter_descriptions: list[list[str]] | None = None) -> Path:
+                    out_path: Path | None = None) -> Path:
     """輸出 {video_id}-{slug}.md，回傳寫入路徑。
 
     out_path 若指定，解析後必須仍在 outdir 之內，否則拒絕寫入（工單安全-1）。
@@ -134,10 +126,7 @@ def render_markdown(summary: dict, meta: dict,
 
     parts: list[str] = [_render_header(meta, summary)]
     for i, ch in enumerate(chapters):
-        descs = (chapter_descriptions[i]
-                 if chapter_descriptions and i < len(chapter_descriptions)
-                 else None)
-        parts.append(_render_chapter(dict(ch), i + 1, descriptions=descs))
+        parts.append(_render_chapter(dict(ch), i + 1))
 
 
     body = "\n".join(parts)

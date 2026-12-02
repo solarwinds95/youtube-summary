@@ -186,7 +186,7 @@ def test_manual_provenance_no_warning(tmp_path):
     assert out.name == f"{slugify('你好，YouTube：測試 / 標題')}.md"
 
 
-def test_no_frames_none_no_image_links(tmp_path):
+def test_no_image_links_in_md(tmp_path):
     out = render_markdown(
         _summary([_chapter(1), _chapter(2)]),
         _meta(),
@@ -197,18 +197,13 @@ def test_no_frames_none_no_image_links(tmp_path):
     assert out.exists()
 
 
-def test_markdown_takes_no_frames():
-    """md 不再接受 frames 參數（2026-11-29 使用者裁定：md 不含圖）。
-
-    原本這兩個測試驗「第 N 章對到第 N 張圖」。契約改變後，
-    這個行為屬於 render_html / render_pdf，md 完全不該有圖。
-    守住的是簽章本身——有人把 frames 加回來這裡就紅。
-    """
+def test_markdown_signature():
+    """md 的簽章只有 summary, meta, outdir, out_path。"""
     import inspect
 
     from youtube_summary.render_md import render_markdown
 
     params = list(inspect.signature(render_markdown).parameters)
-    assert "frames" not in params, f"render_markdown 不該有 frames 參數，實際：{params}"
+    assert params == ["summary", "meta", "outdir", "out_path"], f"render_markdown 簽章錯誤：{params}"
 
 

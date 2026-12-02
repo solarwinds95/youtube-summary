@@ -119,7 +119,7 @@ def test_f4_main_records_fetch_error_kind_not_unknown(tmp_path, monkeypatch, mai
     victim = tmp_path / "victim.md"
     victim.write_text("victim-original\n", encoding="utf-8")
 
-    def pipeline_writes_through_symlink(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
+    def pipeline_writes_through_symlink(url, opts, tmp_dir, out_dir, *, wanted):
         # 成果資料夾是 <base>/<日期>/<標題>；base 就是本測試的 outdir（-o 的參數）。
         # 守門函式的 root 用 base 才對得上 main() 的實際呼叫方式。
         Path(out_dir).mkdir(parents=True, exist_ok=True)  # 日期子夾由 renderer 建，替身要自己來
@@ -141,7 +141,7 @@ def test_f5_main_unknown_error_is_recorded_as_unknown(tmp_path, monkeypatch, mai
     守的突變：把 except Exception 裡的 "unknown" 改成別的字串 → 必紅。
     """
 
-    def pipeline_bug(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
+    def pipeline_bug(url, opts, tmp_dir, out_dir, *, wanted):
         raise ValueError("模擬程式錯誤")
 
     monkeypatch.setattr(cli, "run_pipeline", pipeline_bug)
@@ -165,7 +165,7 @@ def test_f6_main_still_returns_1_when_recording_itself_fails(
     victim = tmp_path / "victim.txt"
     victim.write_text("victim-original\n", encoding="utf-8")
 
-    def pipeline_breaks_log_then_fails(url, opts, tmp_dir, out_dir, *, need_visual, wanted):
+    def pipeline_breaks_log_then_fails(url, opts, tmp_dir, out_dir, *, wanted):
         # 失敗記錄寫在 base_dir（main() 的 -o 參數），不是成果的日期子夾。
         log = outdir / "failures.jsonl"
         if breaker == "symlink":

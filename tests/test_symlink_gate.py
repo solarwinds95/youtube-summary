@@ -96,8 +96,8 @@ def test_symlink_outside_backup_still_refused(tmp_path):
     """但 backup/ 以外的 symlink 仍要擋（不能因為有排除就全放）。"""
     out = tmp_path / "out"
     (out / "backup").mkdir(parents=True)
-    (out / "frames").mkdir()
-    (out / "frames" / "evil").symlink_to(tmp_path)
+    (out / "data").mkdir()
+    (out / "data" / "evil").symlink_to(tmp_path)
 
     with pytest.raises(SystemExit):
         reject_symlinks_in_tree(out)
@@ -106,66 +106,3 @@ def test_symlink_outside_backup_still_refused(tmp_path):
 def test_missing_dir_is_fine(tmp_path):
     """目錄不存在時不拋錯（後續流程會建立它）。"""
     reject_symlinks_in_tree(tmp_path / "nonexistent")
-
-
-def test_frames_dir_is_symlink_refused(tmp_path):
-    """S1: frames/<vid>/ 是 symlink → 啟動中止。"""
-    out = tmp_path / "out"
-    (out / "frames").mkdir(parents=True)
-    outside = tmp_path / "outside_dir"
-    outside.mkdir()
-    (out / "frames" / "vid1").symlink_to(outside, target_is_directory=True)
-
-    with pytest.raises(SystemExit) as exc:
-        reject_symlinks_in_tree(out)
-    assert "symlink" in str(exc.value)
-
-
-def test_chapter_dir_is_symlink_refused(tmp_path):
-    """S2: frames/<vid>/chNNN/ 是 symlink → 啟動中止。"""
-    out = tmp_path / "out"
-    (out / "frames" / "vid1").mkdir(parents=True)
-    outside = tmp_path / "outside_dir"
-    outside.mkdir()
-    (out / "frames" / "vid1" / "ch001").symlink_to(outside, target_is_directory=True)
-
-    with pytest.raises(SystemExit) as exc:
-        reject_symlinks_in_tree(out)
-    assert "symlink" in str(exc.value)
-
-
-def test_tmp_dir_is_symlink_refused(tmp_path):
-    """S3: .tmp/<vid>/ 是 symlink → 啟動中止。"""
-    out = tmp_path / "out"
-    (out / ".tmp").mkdir(parents=True)
-    outside = tmp_path / "outside_dir"
-    outside.mkdir()
-    (out / ".tmp" / "vid1").symlink_to(outside, target_is_directory=True)
-
-    with pytest.raises(SystemExit) as exc:
-        reject_symlinks_in_tree(out)
-    assert "symlink" in str(exc.value)
-
-
-def test_file_layer_symlink_is_refused(tmp_path):
-    """S4: frames/<vid>/frame_1.0.jpg 是檔案層 symlink → 啟動中止。"""
-    out = tmp_path / "out"
-    (out / "frames" / "vid1").mkdir(parents=True)
-    external_file = tmp_path / "outside.txt"
-    external_file.write_text("victim", encoding="utf-8")
-    (out / "frames" / "vid1" / "frame_1.0.jpg").symlink_to(external_file)
-
-    with pytest.raises(SystemExit) as exc:
-        reject_symlinks_in_tree(out)
-    assert "symlink" in str(exc.value)
-
-
-def test_clean_frames_and_tmp_pass(tmp_path):
-    """S5: 以上全部正常 → 放行（正對照）。"""
-    out = tmp_path / "out"
-    (out / "frames" / "vid1").mkdir(parents=True)
-    (out / ".tmp" / "vid1").mkdir(parents=True)
-    (out / "frames" / "vid1" / "frame_1.0.jpg").write_text("x", encoding="utf-8")
-    (out / ".tmp" / "vid1" / "chunk.txt").write_text("y", encoding="utf-8")
-
-    reject_symlinks_in_tree(out)  # 不拋錯

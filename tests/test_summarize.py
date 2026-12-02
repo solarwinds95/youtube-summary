@@ -5,12 +5,10 @@ import pytest
 import json as _json
 
 
-def _as_json(summary: str, points: list[tuple[str, str]] | None = None) -> str:
+def _as_json(summary: str) -> str:
     """把純文字摘要包成 summarize_chapter 現在要求的 JSON 契約。"""
     return _json.dumps(
-        {"summary": summary, "visual_points": [
-            {"t": t, "note": n} for t, n in (points or [])
-        ]},
+        {"summary": summary},
         ensure_ascii=False,
     )
 
@@ -39,7 +37,7 @@ class _CallLog:
         if "整支影片" in prompt or "一句話總結" in prompt:
             return self.default_overall
         # 三種呼叫要用三種不同的回覆形狀：
-        #   章節摘要 → JSON（summary + visual_points）
+        #   章節摘要 → JSON（summary only）
         #   中翻英   → 純英文文字
         #   一句話總結 → 純中文文字
         if "譯成英文" in prompt or "翻譯" in prompt:

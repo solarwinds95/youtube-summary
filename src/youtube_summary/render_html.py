@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import re
-from collections.abc import Sequence
 from pathlib import Path
 
 
 from .errors import RenderError
-from .render_common import frame_src, fmt_time, is_chinese_chapter, slugify
+from .render_common import fmt_time, is_chinese_chapter, slugify
 from .local_guard import _safe_write_path, _write_no_follow
 _ESCAPE_MAP = {
     "&": "&amp;",
@@ -69,10 +68,7 @@ def _build_head(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _build_chapter_section(chapter: dict, idx: int,
-                           frames: Sequence[Path | str] | None = None,
-                           root: Path | str | None = None,
-                           descriptions: list[str] | None = None) -> str:
+def _build_chapter_section(chapter: dict, idx: int) -> str:
     """單章的 <section> 區塊。"""
     title = _escape_html(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
@@ -84,26 +80,6 @@ def _build_chapter_section(chapter: dict, idx: int,
         f'<time datetime="{_fmt_iso_duration(start)}">{fmt_time(start)}</time>',
         f"<p>{zh}</p>",
     ]
-    # 每張圖後面接它自己的說明。說明是「這張圖為什麼值得看」，出自摘要
-    # 那一次的判斷；把它全部堆在圖之前，讀者得自己數第幾條對第幾張。
-    # 逐字稿原文不在這裡輸出：三種格式都要有相同的內容，而 MD 放不下
-    # 逐字稿（見 render_md 的說明）。
-    for i, fr in enumerate(frames or []):
-        src = _escape_html(frame_src(fr, root))
-        parts.append(
-            f'<figure class="chapter-frame">'
-            f'<img src="{src}" alt="章節畫面"></figure>'
-        )
-        if descriptions and i < len(descriptions):
-            parts.append(
-                f'<p class="frame-note">{_escape_html(str(descriptions[i]))}</p>'
-            )
-    # 沒有圖但有說明（--no-frames 或抽幀失敗）：至少把說明留下來。
-    if not (frames or []) and descriptions:
-        parts.append('<div class="visual-notes"><ul>')
-        for d in descriptions:
-            parts.append(f"<li>{_escape_html(str(d))}</li>")
-        parts.append("</ul></div>")
 
     if not is_chinese_chapter(chapter):
         en = chapter.get("en")
@@ -165,10 +141,6 @@ a:hover { text-decoration: underline; }
 nav ul { list-style: none; padding: 0; margin: 1rem 0; }
 nav li { margin: 0.5rem 0; font-size: 1rem; }
 
-.chapter-frame { margin: 1rem 0; }
-.frame-note { font-size: 0.9rem; color: #555;
-             margin-top: 0.35rem; margin-bottom: 1.25rem; line-height: 1.5; }
-.chapter-frame img { max-width: 100%; height: auto; border-radius: 6px; }
 
 /* 深色模式 */
 @media (prefers-color-scheme: dark) {
@@ -180,9 +152,7 @@ nav li { margin: 0.5rem 0; font-size: 1rem; }
 
 
 def render_html(summary: dict, meta: dict,
-                frames: list[list[Path]] | None = None,
-                outdir: Path | str | None = None,
-                chapter_descriptions: list[list[str]] | None = None) -> Path:
+                outdir: Path | str | None = None) -> Path:
     """組裝完整 HTML 並寫檔，回傳寫入路徑。"""
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
@@ -228,14 +198,7 @@ def render_html(summary: dict, meta: dict,
 
     html_parts.append("<article>")
     for i, chapter in enumerate(chapters):
-        group = list(frames[i]) if frames and i < len(frames) else []
-        descs = (chapter_descriptions[i]
-                 if chapter_descriptions and i < len(chapter_descriptions)
-                 else None)
-        html_parts.append(
-            _build_chapter_section(dict(chapter), i + 1, frames=group, root=out_dir,
-                                   descriptions=descs)
-        )
+        html_parts.append(_build_chapter_section(dict(chapter), i + 1))
     html_parts.append("</article>")
     html_parts.append("</main>")
     # 目錄放在 <main> 之後，成為 body 的第二個直接子元素：

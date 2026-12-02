@@ -106,8 +106,7 @@ def _render_toc(chapters: Sequence[Mapping]) -> str:
 
 # ── Seam 5：章節中英兩欄（或單欄）─────────────────────────
 
-def _render_chapter_pair(chapter: Mapping,
-                         descriptions: list[str] | None = None) -> str:
+def _render_chapter_pair(chapter: Mapping) -> str:
     num = _chapter_number(chapter)
     title = _escape(str(chapter.get("title", "") or ""))
     start = float(chapter.get("start", 0) or 0)
@@ -135,20 +134,6 @@ def _render_chapter_pair(chapter: Mapping,
     ]
     # 每張圖後面接它自己的說明，與 HTML 一致。全部堆在圖之前時，
     # 讀者得自己數第幾條對第幾張（第三章有 3 條說明卻只有 1 張圖時尤其明顯）。
-    chapter_frames = chapter.get("frames") or []
-    for i, fr in enumerate(chapter_frames):
-        src = _image_src(str(fr))
-        body.append(
-            f'  <img class="chapter-thumb" src="{src}" alt="{_escape(title)}">'
-        )
-        if descriptions and i < len(descriptions):
-            body.append(f'  <p class="frame-note">{_escape(str(descriptions[i]))}</p>')
-    # 沒有圖但有說明（--no-frames 或抽幀全失敗）：只留說明。
-    if not chapter_frames and descriptions:
-        body.append('  <div class="visual-notes"><ul>')
-        for d in descriptions:
-            body.append(f"    <li>{_escape(str(d))}</li>")
-        body.append("  </ul></div>")
     body.append("</section>")
     return "\n".join(body)
 
@@ -196,16 +181,10 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 .row { display: table; width: 100%; margin-bottom: 7px; }
 .row .zh, .row .en { display: table-cell; width: 50%; vertical-align: top; }
 .en { border-left: 1px solid #ccc; padding-left: 8px; color: #333; }
-.frame-note { font-size: 9pt; color: #555; margin: 2mm 0 6mm 0;
-               line-height: 1.45; }
-.chapter-thumb { width: 480px; margin: 6mm 0 0 0; display: block;
-                 border: 1px solid #ddd; }
 """
 
 
-def _build_html(summary: Mapping, meta: Mapping,
-                frames: Sequence[Sequence[Path]] | None = None,
-                chapter_descriptions: list[list[str]] | None = None) -> str:
+def _build_html(summary: Mapping, meta: Mapping) -> str:
     chapters = list(summary.get("chapters", []) or [])
     chapter_count = len(chapters)
 
@@ -215,12 +194,6 @@ def _build_html(summary: Mapping, meta: Mapping,
     cover_meta["provenance_label"] = _PROVENANCE_LABELS.get(prov, prov)
 
     # 外層是章節，內層是該章的圖。
-    chapter_frames: list[list[Path]] | None = None
-    if frames:
-        chapter_frames = [
-            [Path(x) for x in group if x is not None]
-            for group in frames
-        ]
 
     parts: list[str] = [
         "<!DOCTYPE html>",
@@ -228,18 +201,14 @@ def _build_html(summary: Mapping, meta: Mapping,
         f"<style>{_CSS}</style>",
         "</head><body>",
     ]
-    _first = next((g[0] for g in (chapter_frames or []) if g), None)
-    parts.append(_render_cover(cover_meta, _first,
+    parts.append(_render_cover(cover_meta, None,
                                overall=str(summary.get("overall", "") or "")))
+    # 目錄頁。移除抽幀時這一行被誤刪，test_toc_has_page_numbers 抓到
+    # （PDF 只剩封面→章節，pdftotext 第 2 頁找不到任何「章節N + 頁碼」）。
     parts.append(_render_toc(chapters))
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
-        if chapter_frames and i < len(chapter_frames):
-            ch2["frames"] = [str(f) for f in chapter_frames[i]]
-        descs = (chapter_descriptions[i]
-                 if chapter_descriptions and i < len(chapter_descriptions)
-                 else None)
-        parts.append(_render_chapter_pair(ch2, descriptions=descs))
+        parts.append(_render_chapter_pair(ch2))
     parts.append("</body></html>")
     return "\n".join(parts)
 
@@ -247,9 +216,7 @@ def _build_html(summary: Mapping, meta: Mapping,
 # ── Seam 1：render_pdf ────────────────────────────────────
 
 def render_pdf(summary: Mapping, meta: Mapping,
-               frames: Sequence[Sequence[Path]] | None = None,
-               outdir: str | Path | None = None,
-               chapter_descriptions: list[list[str]] | None = None) -> Path:
+               outdir: str | Path | None = None) -> Path:
     """產出 PDF 並回傳絕對路徑。"""
     if not meta.get("id"):
         raise PDFError("meta 缺少必要欄位：id")
@@ -268,8 +235,7 @@ def render_pdf(summary: Mapping, meta: Mapping,
     # _safe_write_path 負責，它回傳未解析的候選路徑。
     out_path = _safe_write_path(out_dir / f"{slug}.pdf", root=out_dir).absolute()
 
-    html_str = _build_html(summary, meta, frames,
-                           chapter_descriptions=chapter_descriptions)
+    html_str = _build_html(summary, meta)
     # WeasyPrint 自己開檔，拿不到 fd；先寫 mkdtemp 暫存檔，再 os.replace。
     # os.replace 對 symlink 的語意是「替換連結本身」，不是寫穿。
     tmp_dir = Path(tempfile.mkdtemp(prefix="pdf-", dir=out_dir))
