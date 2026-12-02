@@ -387,8 +387,11 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     chapter_frames: list[list[Path]] | None = None
     chapter_descriptions: list[list[str]] | None = None
     if need_visual:
+        # 傳「已摘要」的章節：visual_points 是摘要階段產生的，抽幀要照它給的
+        # 時間點取畫面。傳原始 chapters 會讓 plan_frames_from_points 看到空
+        # 清單，整條鏈靜默退回均勻取點 —— 圖與文字就對不上了。
         chapter_frames, chapter_descriptions = _extract_and_describe(
-            url, opts, chapters, meta, out_dir, tmp_dir=tmp_dir)
+            url, opts, summarized_chapters, meta, out_dir, tmp_dir=tmp_dir)
         # 描述為 None（--no-describe）時不重寫：早寫的那份內容已經正確。
         if chapter_descriptions is not None:
             results["md"] = render_markdown(
@@ -448,7 +451,7 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
     }
 
     chapter_frames, chapter_descriptions = _extract_and_describe(
-        url, opts, chapters, meta, out_dir, tmp_dir=tmp_dir)
+        url, opts, summarized_chapters, meta, out_dir, tmp_dir=tmp_dir)
 
     results: dict = {"md": md_path, "pdf": None, "html": None}
     if chapter_descriptions is not None:
