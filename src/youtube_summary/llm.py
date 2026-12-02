@@ -13,14 +13,17 @@ from .errors import LLMError
 
 
 DEFAULT_BASE_URL = "http://192.168.88.3:1234"
-DEFAULT_MODEL = "qwen3.6-35b-a3b-mlx@4bit"
+DEFAULT_MODEL = "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx"
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
 # 120s：實測單次摘要呼叫 8-11s，但長逐字稿（大章節、大量 token）會明顯更久。
 # 原本 60s 在大章節上不夠，曾造成整個 pipeline 失敗。
 # 180s：同一模型、相近 prompt 規模下，實測延遲在 10-119s 之間摆动。
 # 120s 太貼近延遲分布的尾部，執行中會直接失敗。
-DEFAULT_TIMEOUT = 180
+# 600s（2026-12-02）：主模型改 Nemotron 3.5 Super VL，ctx 1,048,576。
+# 實測長章節摘要會卡在 200-360 秒（MEMORY.md 已記載），180 秒必定超時。
+# 19 秒短片整支 187 秒、平均每章 ~30 秒，看不出問題；99 分鐘影片才會撞上。
+DEFAULT_TIMEOUT = 600
 
 # 模型端點白名單：只比對 host，不比對 port（使用者裁定，2026-11-30）。
 #   127.0.0.1 / ::1 / localhost：本機
