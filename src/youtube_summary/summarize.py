@@ -12,6 +12,7 @@ from . import llm
 
 
 from .errors import SummaryError
+from .llm import _CHAPTER_SUMMARY_TIMEOUT
 from .render_common import is_chinese_lang, strip_fence
 # Nemotron 是推理模型，思考也算進 max_tokens。章節摘要、翻譯、
 # 一句話總結的 prompt 都比下面 DEFAULT_MAX_TOKENS 能容納的長，
@@ -300,7 +301,11 @@ def summarize_chapter(chapter: dict, lang: str,
     中文原片：en 為 None；其他語言（英文、日、德…）：zh + en 都有。
     """
     if llm_call is None:
-        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
+        llm_call = functools.partial(
+            llm.chat,
+            max_tokens=_SUMMARIZE_MAX_TOKENS,
+            timeout=_CHAPTER_SUMMARY_TIMEOUT,
+        )
 
     want_english = not is_chinese_lang(lang)
     prompt = _build_chapter_prompt(chapter, lang)
