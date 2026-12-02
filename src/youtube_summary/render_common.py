@@ -121,3 +121,19 @@ def frame_src(frame: Path | str, root: Path | str | None = None) -> str:
         if part == "frames":
             return "/".join(parts[i:])
     return f"frames/{p.name}"
+
+
+def strip_fence(text: str) -> str:
+    """剝掉 LLM 偶爾加的 ```json ... ``` 或 ``` ... ``` 圍欄。
+
+    chapters.py 與 summarize.py 都要求模型直接輸出 JSON，兩邊都需要這一步；
+    放在共用的地方，避免其中一邊 import 另一邊造成循環依賴。
+    """
+    stripped = text.strip()
+    if not stripped.startswith("```"):
+        return stripped
+    lines = stripped.splitlines()
+    lines = lines[1:]                      # 去掉 ```json 或 ```
+    if lines and lines[-1].strip().startswith("```"):
+        lines = lines[:-1]
+    return "\n".join(lines).strip()

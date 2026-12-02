@@ -2,6 +2,19 @@
 
 import pytest
 
+import json as _json
+
+
+def _as_json(summary: str, points: list[tuple[str, str]] | None = None) -> str:
+    """把純文字摘要包成 summarize_chapter 現在要求的 JSON 契約。"""
+    return _json.dumps(
+        {"summary": summary, "visual_points": [
+            {"t": t, "note": n} for t, n in (points or [])
+        ]},
+        ensure_ascii=False,
+    )
+
+
 from youtube_summary.summarize import (
     SummaryError,
     _provenance_warning,
@@ -25,7 +38,13 @@ class _CallLog:
         self.calls.append(prompt)
         if "整支影片" in prompt or "一句話總結" in prompt:
             return self.default_overall
-        return self.default_zh
+        # 三種呼叫要用三種不同的回覆形狀：
+        #   章節摘要 → JSON（summary + visual_points）
+        #   中翻英   → 純英文文字
+        #   一句話總結 → 純中文文字
+        if "譯成英文" in prompt or "翻譯" in prompt:
+            return self.default_zh
+        return _as_json(self.default_zh)
 
 
 # ── summarize_chapter ────────────────────────────────────────────
@@ -202,7 +221,7 @@ def test_zh_contains_only_chinese_not_english():
     def fake_llm(prompt):
         calls.append(prompt)
         if len(calls) == 1:
-            return "這是一段中文摘要。"
+            return _as_json("這是一段中文摘要。")
         return "This is an English summary."
 
     chapter = {"title": "T", "text": "hello", "start": 0, "end": 1}
@@ -221,7 +240,7 @@ def test_chapter_prompt_does_not_ask_for_english():
     captured = []
     def fake_llm(prompt):
         captured.append(prompt)
-        return "中文摘要" if len(captured) == 1 else "English"
+        return _as_json("中文摘要") if len(captured) == 1 else "English"
 
     chapter = {"title": "T", "text": "hi", "start": 0, "end": 1}
     summarize_chapter(chapter, "en", fake_llm)
@@ -238,7 +257,7 @@ def test_translation_prompt_contains_only_zh_summary():
     captured = []
     def fake_llm(prompt):
         captured.append(prompt)
-        return "中文摘要內容" if len(captured) == 1 else "English translation"
+        return _as_json("中文摘要內容") if len(captured) == 1 else "English translation"
 
     chapter = {"title": "UniqueTitle", "text": "UniqueTranscriptText", "start": 0, "end": 1}
     summarize_chapter(chapter, "en", fake_llm)
@@ -256,7 +275,7 @@ def test_chinese_video_skips_translation_call():
     calls = []
     def fake_llm(prompt):
         calls.append(prompt)
-        return "中文摘要"
+        return _as_json("中文摘要")
 
     chapter = {"title": "T", "text": "中文", "start": 0, "end": 1}
     out = summarize_chapter(chapter, "zh-TW", fake_llm)
@@ -350,8 +369,8 @@ def test_summarize_chapter_retries_on_absence_reporting():
     from youtube_summary.summarize import summarize_chapter
 
     responses = [
-        "這段講大象，未提及具體年份。",
-        "這段講大象在展區前，長度很短。",
+        _as_json("這段講大象，未提及具體年份。"),
+        _as_json("這段講大象在展區前，長度很短。"),
     ]
     calls = []
 
@@ -369,7 +388,7 @@ def test_summarize_chapter_raises_when_retry_also_violates():
     from youtube_summary.errors import SummaryError
 
     def fake_llm(prompt):
-        return "未提及年份，未出現金額。"
+        return _as_json("未提及年份，未出現金額。")
 
     try:
         summarize_chapter({"title": "T", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
@@ -384,7 +403,7 @@ def test_summarize_chapter_strips_en_note():
     from youtube_summary.summarize import summarize_chapter
 
     responses = [
-        "這段講長鼻子，很酷。",
+        _as_json("這段講長鼻子，很酷。"),
         'Animals have long noses.\n\nNote: I kept it short.',
     ]
     calls = []
@@ -428,7 +447,7 @@ def test_summarize_all_serial_makes_one_call_at_a_time():
         time.sleep(0.01)
         with lock:
             active.pop()
-        return "中文摘要內容。"
+        return _as_json("中文摘要內容。")
 
     chapters = [
         {"title": "A", "text": "a", "start": 0, "end": 1},
@@ -553,7 +572,7 @@ def test_summarize_chapter_omits_title_echo():
     from youtube_summary.summarize import summarize_chapter
 
     def fake_llm(prompt):
-        return "這段話表示內容已結束。章節標題為「End」。整體語氣平靜。"
+        return _as_json("這段話表示內容已結束。章節標題為「End」。整體語氣平靜。")
 
     out = summarize_chapter({"title": "End", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
     assert "章節標題為" not in out["zh"]

@@ -127,10 +127,31 @@ def test_chapter_two_columns_when_en_present():
 
 
 def test_chapter_with_frame_contains_img():
-    ch = dict(_chapter(1), frame="/Volumes/x/frames/ch01.jpg")
+    ch = dict(_chapter(1), frames=["/Volumes/x/frames/ch01.jpg"])
     html = _render_chapter_pair(ch)
     assert '<img' in html
     assert "file://" in html
+
+
+def test_chapter_renders_every_frame_with_its_note():
+    """一章多張圖：每張都要出現，且說明緊接在它所屬的圖之後。
+
+    需求變更：舊契約每章只顯示第一張，導致說明條數（3）與圖（1）對不上。
+    變異保護：若把 frames 迴圈改回只取第一張，第二張圖與第二條說明都不見。
+    """
+    ch = dict(_chapter(1),
+              frames=["/Volumes/x/a.jpg", "/Volumes/x/b.jpg"])
+    html = _render_chapter_pair(ch, descriptions=["說明一。", "說明二。"])
+
+    assert html.count("<img") == 2, f"只渲染了 {html.count('<img')} 張"
+    assert html.index("a.jpg") < html.index("說明一。"), "說明一不在圖一之後"
+    assert html.index("b.jpg") < html.index("說明二。"), "說明二不在圖二之後"
+
+
+def test_chapter_without_frames_keeps_notes():
+    """沒有圖但有說明時，說明不能被丟掉（--no-frames 或抽幀全失敗）。"""
+    html = _render_chapter_pair(_chapter(1), descriptions=["只有說明。"])
+    assert "只有說明。" in html
 
 
 def test_chapter_without_frame_no_img():

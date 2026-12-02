@@ -425,6 +425,6 @@ def test_frame_filename_with_quote_is_escaped():
     from youtube_summary.render_html import _build_chapter_section
 
     ch = {"title": "T", "start": 0, "end": 1, "zh": "中", "en": None, "lang": "zh-TW"}
-    out = _build_chapter_section(ch, 1, frame=Path('a b"c.jpg'))
+    out = _build_chapter_section(ch, 1, frames=[Path('a b"c.jpg')])
 
     assert 'src="frames/a b&quot;c.jpg"' in out, out

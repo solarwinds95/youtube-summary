@@ -108,11 +108,6 @@ def _render_chapter_pair(chapter: Mapping,
     zh = str(chapter.get("zh", "") or "")
     en = chapter.get("en")
 
-    img_tag = ""
-    frame = chapter.get("frame")
-    if frame:
-        src = _image_src(str(frame))
-        img_tag = f'<img class="chapter-thumb" src="{src}" alt="{_escape(title)}">'
 
     if en is not None and str(en).strip():
         cols = (
@@ -130,13 +125,22 @@ def _render_chapter_pair(chapter: Mapping,
         f'  <p class="timerange">{timerange}</p>',
         f"  {cols}",
     ]
-    if descriptions:
+    # 每張圖後面接它自己的說明，與 HTML 一致。全部堆在圖之前時，
+    # 讀者得自己數第幾條對第幾張（第三章有 3 條說明卻只有 1 張圖時尤其明顯）。
+    chapter_frames = chapter.get("frames") or []
+    for i, fr in enumerate(chapter_frames):
+        src = _image_src(str(fr))
+        body.append(
+            f'  <img class="chapter-thumb" src="{src}" alt="{_escape(title)}">'
+        )
+        if descriptions and i < len(descriptions):
+            body.append(f'  <p class="frame-note">{_escape(str(descriptions[i]))}</p>')
+    # 沒有圖但有說明（--no-frames 或抽幀全失敗）：只留說明。
+    if not chapter_frames and descriptions:
         body.append('  <div class="visual-notes"><ul>')
         for d in descriptions:
             body.append(f"    <li>{_escape(str(d))}</li>")
         body.append("  </ul></div>")
-    if img_tag:
-        body.append(f"  {img_tag}")
     body.append("</section>")
     return "\n".join(body)
 
@@ -153,7 +157,12 @@ _CSS = """
 
 * { box-sizing: border-box; }
 body {
-  font-family: "PingFang TC", "Songti TC", "STHeiti", serif;
+  /* 必須是 TrueType 輪廓的字型。PingFang / Hiragino 是 OpenType/CFF，
+     WeasyPrint 會嵌成 CID Type 0C，而 macOS 的 Preview 與 Quick Look
+     用 CoreGraphics 解析，遇到這個組合會把每個字畫成空白（實測：整頁
+     只剩版面，中文全消失，英文只剩零星字母）。Songti 與 Arial Unicode
+     是 TrueType（glyf 表），兩邊都正常。實測見 pdf 字型測試。 */
+  font-family: "Songti TC", "Arial Unicode MS", serif;
   font-size: 10pt;
   line-height: 1.5;
   color: #1a1a1a;
@@ -177,6 +186,8 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 .row { display: table; width: 100%; margin-bottom: 7px; }
 .row .zh, .row .en { display: table-cell; width: 50%; vertical-align: top; }
 .en { border-left: 1px solid #ccc; padding-left: 8px; color: #333; }
+.frame-note { font-size: 9pt; color: #555; margin: 2mm 0 6mm 0;
+               line-height: 1.45; }
 .chapter-thumb { width: 480px; margin: 6mm 0 0 0; display: block;
                  border: 1px solid #ddd; }
 """
@@ -213,9 +224,7 @@ def _build_html(summary: Mapping, meta: Mapping,
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
         if chapter_frames and i < len(chapter_frames):
-            group = chapter_frames[i]
-            if group:
-                ch2["frame"] = str(group[0])
+            ch2["frames"] = [str(f) for f in chapter_frames[i]]
         descs = (chapter_descriptions[i]
                  if chapter_descriptions and i < len(chapter_descriptions)
                  else None)

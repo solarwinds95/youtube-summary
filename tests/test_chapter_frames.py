@@ -109,14 +109,14 @@ def test_render_markdown_defaults_to_title_name(tmp_path):
     assert out.exists()
 
 
-def test_html_takes_first_frame_per_chapter(tmp_path):
-    """一章多張圖時，html 只放第一張。
+def test_html_renders_every_frame_in_chapter(tmp_path):
+    """一章多張圖時，html 要放全部，不是只放第一張。
 
-    變異保護：把 `frame = group[0]` 改成 `frame = group`（整組傳下去），
-    `frame_src` 會拿到 list 而不是 Path，拋 TypeError。
-    若測試只放單張圖的章節，這個變異會存活——因為 group 只有一個元素時，
-    `group[0]` 與 `group` 在後續處理上不一定立刻炸。
-    這裡刻意給一章兩張，讓差異暴露。
+    這是需求變更：舊契約「每章只顯示第一張」讓說明與圖片對不上
+    （說明有 3 條、圖只有 1 張）。現在每張圖後面都接自己的說明。
+
+    變異保護：把 `frames=group` 改回 `frames=[group[0]]` 只剩一張圖，
+    下面 count("<img") == 2 會紅。
     """
     from youtube_summary.render_html import render_html
 
@@ -126,24 +126,12 @@ def test_html_takes_first_frame_per_chapter(tmp_path):
     for f in (f1, f2):
         f.write_bytes(b"\xff\xd8\xff\xd9")
 
-    summary = {
-        "chapters": [
-            {"index": 0, "title": "第一章", "start": 0.0, "end": 10.0,
-             "zh": "摘要一", "en": None},
-        ],
-        "overall": "整體總結",
-        "provenance": {"source": "manual", "lang": "zh-TW"},
-    }
-    meta = {"id": "x", "title": "測試", "duration": 10.0,
-            "webpage_url": "https://youtu.be/x", "uploader": "u"}
-
+    meta = {"id": "vid1", "title": "T", "duration": 10.0, "lang": "zh-Hant"}
+    summary = {"chapters": [{"index": 0, "title": "C", "start": 0.0, "end": 10.0,
+                             "zh": "摘要", "en": None}], "overall": ""}
     out = render_html(summary, meta, frames=[[f1, f2]], outdir=tmp_path)
-    text = out.read_text(encoding="utf-8")
-
-    # 精確比對 src 屬性，不用子字串：子字串會被 "x/frames/vid1/..." 這種前綴騙過
-    assert 'src="frames/vid1/ch000/a.jpg"' in text, "應該用第一章的第一張"
-    assert 'src="frames/vid1/ch000/b.jpg"' not in text, "第二張不該出現"
-    assert text.count("<img") == 1, f"且只該 1 張，實際 {text.count('<img')}"
+    html = out.read_text(encoding="utf-8")
+    assert html.count("<img") == 2, f"只渲染了 {html.count('<img')} 張"
 
 
 def test_frame_src_with_root_ignores_ancestor_named_frames(tmp_path):

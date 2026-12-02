@@ -192,7 +192,7 @@ from .chapters import split_chapters
 from .summarize import summarize_all
 from .frames import (
     _has_visual_cue, allocate_frames, describe_chapter_frames,
-    extract_frames, pick_timestamps, verify_vision_env,
+    extract_frames, pick_timestamps, plan_frames_from_points, verify_vision_env,
 )
 from .render_common import slugify
 from .render_md import render_markdown
@@ -296,16 +296,28 @@ def _extract_and_describe(url: str, opts, chapters: list[dict], meta: dict,
             dl_dir = Path(out_dir) / ".tmp" / str(meta["id"])
         video_path = fetch_video(url, dl_dir)
 
-    cue_flags = [_has_visual_cue(c.get("text", "")) for c in chapters]
-    counts = allocate_frames(chapters, float(meta.get("duration") or 0),
-                             cue_flags=cue_flags)
+    # 摘要階段已標出「哪個重點在第幾秒」，就照著抽。沒有 visual_points 的
+    # 章節回空清單 —— 那代表模型判斷這段沒有可看的畫面。只有在完全沒有
+    # visual_points（舊資料、或模型全部回空）時才退回均勻取點，免得整份
+    # 文件一張圖都沒有。
+    plans = plan_frames_from_points(chapters)
+    use_plan = any(plans)
+    if not use_plan:
+        cue_flags = [_has_visual_cue(c.get("text", "")) for c in chapters]
+        counts = allocate_frames(chapters, float(meta.get("duration") or 0),
+                                 cue_flags=cue_flags)
+    else:
+        counts = [len(p) for p in plans]
 
     chapter_frames: list[list[Path]] = []
     for i, (chapter, n) in enumerate(zip(chapters, counts)):
         if n <= 0:
             chapter_frames.append([])
             continue
-        ts = pick_timestamps(chapter, chapter.get("text", ""), count=n)
+        if use_plan:
+            ts = [t for t, _ in plans[i]]
+        else:
+            ts = pick_timestamps(chapter, chapter.get("text", ""), count=n)
         # 每章一個子目錄 chNNN：不同章的圖不會因為秒數相同而互相覆蓋。
         raw = extract_frames(video_path, ts, frames_dir / f"ch{i:03d}",
                              root=out_dir)
@@ -315,9 +327,17 @@ def _extract_and_describe(url: str, opts, chapters: list[dict], meta: dict,
     if _opt(opts, "no_describe"):
         return chapter_frames, None
 
-    chapter_descriptions = [
-        describe_chapter_frames(cf) if cf else [] for cf in chapter_frames
-    ]
+    # 說明直接用摘要階段標的 note：那是「這張圖為什麼值得看」，
+    # 與摘要出自同一次理解。再叫視覺模型看圖重新描述一次，會得到
+    # 兩套說法（一套對應摘要重點、一套描述畫面），讀者無從判斷哪個才準。
+    if use_plan:
+        chapter_descriptions = [
+            [note for _, note in plans[i]] for i in range(len(plans))
+        ]
+    else:
+        chapter_descriptions = [
+            describe_chapter_frames(cf) if cf else [] for cf in chapter_frames
+        ]
     return chapter_frames, chapter_descriptions
 
 

@@ -12,6 +12,28 @@ from . import llm
 from .errors import ChapterError
 # ── helpers ────────────────────────────────────────────────────────
 
+def _fmt_hms(sec: float) -> str:
+    """秒數轉 hh:mm:ss。負數與超長都照樣格式化，不在這裡裁切。"""
+    total = int(sec)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    return f"{h:02d}:{m:02d}:{s:02d}"
+
+
+def _timed_text(segments: list[dict]) -> str:
+    """把逐字稿片段串成「[hh:mm:ss] 句子」的形式，給摘要 LLM 看。
+
+    摘要要能指出「這段話發生在第幾秒」才有辦法據此抽幀，而純文字沒有
+    任何時間資訊。另一個欄位 text 保持乾淨：renderer 與既有的視覺線索
+    判斷都靠它，時間戳混進去會污染輸出。
+
+    不加標點、不改字，只前綴時間。任何內容改寫留給逐字稿那條線處理。
+    時間戳用「] 」(右括號加一個空格) 與句子隔開，讓 LLM 一眼看出句子起點；
+    句子之間不再加分隔符，這樣把時間戳正則移除後還原逐字稿，內容一字不差。
+    """
+    return "".join(f"[{_fmt_hms(seg['start'])}] {seg['text']}" for seg in segments)
+
+
 def _find_transcript_index(time_sec: float, transcript: list[dict]) -> int:
     """Find the index of the transcript segment whose start <= time_sec,
     choosing the latest such segment. Returns 0 if all starts are after."""
@@ -106,7 +128,8 @@ def _convert_official(meta_chapters: list[dict], transcript: list[dict]) -> list
             text_end = len(transcript)
 
         start_time_out = transcript[start_index]["start"]
-        text_content = "".join(t["text"] for t in transcript[start_index:text_end])
+        segs = transcript[start_index:text_end]
+        text_content = "".join(t["text"] for t in segs)
 
         chapters.append({
             "index": len(chapters),
@@ -114,6 +137,7 @@ def _convert_official(meta_chapters: list[dict], transcript: list[dict]) -> list
             "start": start_time_out,
             "end": end,
             "text": text_content,
+            "text_timed": _timed_text(segs),
             "source": "official",
         })
 
@@ -164,7 +188,8 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
             text_end = len(transcript)
 
         start_time = transcript[c["start_index"]]["start"]
-        text_content = "".join(t["text"] for t in transcript[c["start_index"]:text_end])
+        segs = transcript[c["start_index"]:text_end]
+        text_content = "".join(t["text"] for t in segs)
 
         result.append({
             "index": i,
@@ -172,6 +197,7 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
             "start": start_time,
             "end": end,
             "text": text_content,
+            "text_timed": _timed_text(segs),
             "source": "topic",
         })
 

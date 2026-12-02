@@ -160,6 +160,53 @@ def frame_budget(duration_sec: float, n_chapters: int = 1, max_frames: int = MAX
     return max(1, min(max_frames, max(int(n_chapters), by_density)))
 
 
+def plan_frames_from_points(
+    chapters: list[dict],
+    max_total: int = MAX_FRAMES,
+) -> list[list[tuple[float, str]]]:
+    """把每章的 visual_points 攤成抽幀計畫：[(秒數, 說明)]，第 i 章一個子清單。
+
+    摘要階段已經指出「哪個重點在第幾秒」，這裡就照著抽 —— 抽幀與摘要因此
+    看同一個東西。舊的 allocate_frames 在章節內均勻取點，圖與文字對不上。
+
+    張數由內容決定（LLM 判斷這章有幾個可看的重點），但總量受 max_total 限制：
+    一部片幾百張圖既拖慢處理也讓 PDF 難以閱讀。超量時按各章原有張數
+    等比例縮減，保留每章至少一張（有重點的章節不該被砍光）。
+
+    沒有視覺重點的章節回空清單：純口述內容截一張圖只會干擾閱讀。
+    """
+    plans: list[list[tuple[float, str]]] = []
+    for c in chapters:
+        pts = c.get("visual_points") or []
+        plans.append([(float(t), str(n)) for t, n in pts if n])
+
+    total = sum(len(p) for p in plans)
+    if total <= max_total:
+        return plans
+
+    # 等比例縮減。用比例而非「砍尾巴」：尾巴永遠是最後幾章，
+    # 那會讓前半段完整、後半段全部沒圖。
+    live = [i for i, p in enumerate(plans) if p]
+    if not live:
+        return plans
+    ratio = max_total / total
+    trimmed: list[list[tuple[float, str]]] = [[] for _ in plans]
+    remaining = max_total
+    for idx in live:
+        keep = max(1, int(len(plans[idx]) * ratio))
+        keep = min(keep, len(plans[idx]))
+        trimmed[idx] = plans[idx][:keep]
+        remaining -= keep
+
+    # 縮減後若還有餘裕（整數截斷造成），補回給最長的章節。
+    if remaining > 0:
+        for idx in sorted(live, key=lambda i: -len(plans[i])):
+            while remaining > 0 and len(trimmed[idx]) < len(plans[idx]):
+                trimmed[idx].append(plans[idx][len(trimmed[idx])])
+                remaining -= 1
+    return trimmed
+
+
 def allocate_frames(
     chapters: list[dict],
     duration_sec: float,
