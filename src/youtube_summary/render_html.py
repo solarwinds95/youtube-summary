@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
-from .render_common import fmt_time, is_chinese_chapter, slugify
+from .render_common import fmt_time, fmt_range, is_chinese_chapter, slugify
 from .local_guard import _safe_write_path, _write_no_follow
 _ESCAPE_MAP = {
     "&": "&amp;",
@@ -100,6 +100,46 @@ def _build_toc(chapters: list[dict]) -> str:
     return f'<nav><ul>{"".join(items)}</ul></nav>'
 
 
+def _render_transcript(summary: dict) -> str:
+    """逐字稿區段。放所有章節之後。
+
+    沒有 text_timed 的章節優雅跳過：某些來源（未來的新 kind）可能沒有
+    帶時間戳的版本，那時整段逐字稿就只寫 text。
+    """
+    import re
+
+    chapters = summary.get("chapters") or []
+    if not chapters:
+        return ""
+
+    parts: list[str] = [
+        '<section id="transcript">',
+        "  <h2>逐字稿</h2>",
+    ]
+    written = 0
+    for i, ch in enumerate(chapters, 1):
+        body = str(ch.get("text_timed") or ch.get("text") or "").strip()
+        if not body:
+            continue
+        # 時間戳拆行，與 MD 一致（不改 chapters.py:_timed_text）
+        body = re.sub(r"(?<!^)(\[\d{2}:\d{2}:\d{2}\])", r"\n\1", body, flags=re.M)
+        title = _escape_html(str(ch.get("title", "") or ""))
+        timerange = fmt_range(
+            float(ch.get("start", 0) or 0),
+            float(ch.get("end", 0) or 0),
+        )
+        parts.append('  <article class="transcript-chapter">')
+        parts.append(f'    <h3>{i:02d}. {title} <time>{timerange}</time></h3>')
+        parts.append(f"    <pre>{_escape_html(body)}</pre>")
+        parts.append("  </article>")
+        written += 1
+
+    if not written:
+        return ""
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
 def _build_css() -> str:
     """內嵌 CSS：響應式斷點、深色模式、桌面版目錄 sticky。"""
     return """
@@ -141,6 +181,15 @@ a:hover { text-decoration: underline; }
 nav ul { list-style: none; padding: 0; margin: 1rem 0; }
 nav li { margin: 0.5rem 0; font-size: 1rem; }
 
+
+
+/* 逐字稿區段 */
+#transcript { margin-top: 3rem; border-top: 2px solid #ddd; padding-top: 2rem; }
+#transcript h2 { font-size: 1.5rem; margin-bottom: 1.5rem; }
+.transcript-chapter { margin-bottom: 2rem; }
+.transcript-chapter pre { background: #f6f6f6; padding: 1rem; border-radius: 4px;
+                          white-space: pre-wrap; font-size: 0.9rem; line-height: 1.6; }
+.transcript-chapter time { font-size: 0.85rem; color: #666; margin-left: 0.5rem; }
 
 /* 深色模式 */
 @media (prefers-color-scheme: dark) {
@@ -206,6 +255,10 @@ def render_html(summary: dict, meta: dict,
     # 內文（order:2）在右。包在 main 裡的話 nav 不是 flex 項目，
     # sticky 與欄寬都不作用，Chrome 上就是目錄擠在內文上方。
     html_parts.append(toc)
+
+    transcript = _render_transcript(summary)
+    if transcript:
+        html_parts.append(transcript)
     html_parts.append("</body>")
     html_parts.append("</html>")
 

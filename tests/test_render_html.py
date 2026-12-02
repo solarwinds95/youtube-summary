@@ -278,7 +278,7 @@ def test_render_html_section_count_matches_chapters(tmp_path):
     summary = _summary_full()
     p = render_html(summary, meta, outdir=tmp_path)
     txt = p.read_text(encoding="utf-8")
-    assert txt.count("<section") == len(summary["chapters"])
+    assert txt.count('<section id="ch-') == len(summary["chapters"])
 
 
 def test_render_html_no_script(tmp_path):
