@@ -39,8 +39,14 @@ def build_parser() -> argparse.ArgumentParser:
                         help="覆蓋已存在的輸出")
     parser.add_argument("-y", "--yes", dest="yes", action="store_true",
                         help="對長影片警告跳過確認")
-    parser.add_argument("--no-frames", dest="no_frames", action="store_true",
-                        help="跳過畫面抽樣（只產文字摘要）")
+    # 預設「不抽幀」。2026-12-02 實測：抽幀會呼叫視覺模型，與摘要呼叫的
+    # 文字模型搶同一台機器，14.8 分鐘影片因此跑到 26 分鐘後逾時。
+    # 截圖不是預設需求，要圖時明確加 --frames。
+    parser.add_argument("--frames", dest="no_frames", action="store_false",
+                        default=True,
+                        help="抽幀並描述畫面（預設不抽，只產文字摘要）")
+    parser.add_argument("--no-frames", dest="no_frames", action="store_false",
+                        help=argparse.SUPPRESS)
     parser.add_argument("--no-describe", dest="no_describe", action="store_true",
                         help="不呼叫視覺模型描述畫面（仍驗環境）")
     parser.add_argument("--whisper", dest="whisper", action="store_true",

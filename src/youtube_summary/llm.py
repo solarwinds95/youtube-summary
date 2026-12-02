@@ -151,6 +151,20 @@ def chat(
         except (TimeoutError, socket.timeout) as exc:
             if attempt == 1:
                 raise LLMError(f"LLM 呼叫逾時（已重試 1 次）：{exc}") from exc
+        except urllib.error.HTTPError as exc:
+            # 伺服器回的 4xx/5xx 不重試：重試只是把同一個錯請求再送一次，
+            # 而且第一次的請求可能還在跑（實測 400 就是這樣來的）。
+            # body 一定要帶進訊息 —— 少了它，只知道「Bad Request」，
+            # 分不出是參數錯、模型不存在、還是 context 超長。
+            try:
+                detail = exc.read().decode("utf-8", errors="replace")
+            except Exception:
+                detail = ""
+            raise LLMError(
+                f"LLM HTTP {exc.code}：{detail.strip()[:300] or exc.reason}"
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise LLMError(f"LLM 連線失敗：{exc.reason}") from exc
 
     if data is None:
         raise LLMError("LLM 呼叫未取得回應")
