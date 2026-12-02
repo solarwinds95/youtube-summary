@@ -53,7 +53,7 @@ def _image_src(path_or_url: str) -> str:
 
 # ── Seam 3：封面 ──────────────────────────────────────────
 
-def _render_cover(meta: Mapping, thumbnail) -> str:
+def _render_cover(meta: Mapping, thumbnail, overall: str = "") -> str:
     title = _escape(str(meta.get("title", "untitled") or "untitled"))
     channel = _escape(str(meta.get("channel", "") or ""))
     duration = meta.get("duration")
@@ -72,6 +72,14 @@ def _render_cover(meta: Mapping, thumbnail) -> str:
             f'<p class="cover-meta">{channel} · {duration_str} · 章節數：{chapter_count}</p>',
             f'<p class="cover-source">逐字稿來源：{provenance_label}</p>',
             f'<p class="cover-date">處理於 {today}</p>',
+        ]
+    )
+    # 一句話總結放在封面。MD 與 HTML 都有這段，PDF 缺了就不是同一份內容；
+    # 讀者拿到 PDF 時看不到「這支影片講什麼」的結論。
+    if overall.strip():
+        parts.append(f'<p class="cover-overall">{_escape(overall.strip())}</p>')
+    parts.extend(
+        [
             "</section>",
         ]
     )
@@ -175,6 +183,8 @@ body {
 .cover h1 { font-size: 24pt; margin: 8mm 0 6mm 0; }
 .cover-meta, .cover-source, .cover-date { font-size: 10pt; color: #444;
                                           margin: 3mm 0; }
+.cover-overall { font-size: 11pt; color: #1a1a1a; margin: 8mm auto 0 auto;
+                 max-width: 150mm; text-align: left; line-height: 1.6; }
 .toc, .chapter { break-before: page; }
 h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 .toc h2 { margin-top: 0; }
@@ -219,7 +229,8 @@ def _build_html(summary: Mapping, meta: Mapping,
         "</head><body>",
     ]
     _first = next((g[0] for g in (chapter_frames or []) if g), None)
-    parts.append(_render_cover(cover_meta, _first))
+    parts.append(_render_cover(cover_meta, _first,
+                               overall=str(summary.get("overall", "") or "")))
     parts.append(_render_toc(chapters))
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
