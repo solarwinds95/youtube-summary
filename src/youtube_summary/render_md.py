@@ -106,6 +106,38 @@ def _render_chapter(chapter: dict, idx: int) -> str:
     return "\n".join(lines)
 
 
+def _render_transcript(summary: dict) -> str:
+    """逐字稿區塊。放所有章節之後。
+
+    沒有 text_timed 的章節優雅跳過：某些來源（未來的新 kind）可能沒有
+    帶時間戳的版本，那時整段逐字稿就只寫 text。
+    """
+    chapters = summary.get("chapters") or []
+    if not chapters:
+        return ""
+
+    parts: list[str] = ["---", "", "## 逐字稿", ""]
+    written = 0
+    for i, ch in enumerate(chapters, 1):
+        body = str(ch.get("text_timed") or ch.get("text") or "").strip()
+        if not body:
+            continue
+        title = _escape_md(str(ch.get("title", "") or ""))
+        timerange = fmt_range(
+            float(ch.get("start", 0) or 0),
+            float(ch.get("end", 0) or 0),
+        )
+        parts.append(f"### {i:02d}. {title}　`{timerange}`")
+        parts.append("")
+        parts.append("```")
+        parts.append(body)
+        parts.append("```")
+        parts.append("")
+        written += 1
+
+    return "\n".join(parts) if written else ""
+
+
 def render_markdown(summary: dict, meta: dict,
                     outdir: Path | None = None,
                     out_path: Path | None = None) -> Path:
@@ -127,6 +159,10 @@ def render_markdown(summary: dict, meta: dict,
     parts: list[str] = [_render_header(meta, summary)]
     for i, ch in enumerate(chapters):
         parts.append(_render_chapter(dict(ch), i + 1))
+
+    transcript_block = _render_transcript(summary)
+    if transcript_block:
+        parts.append(transcript_block)
 
 
     body = "\n".join(parts)

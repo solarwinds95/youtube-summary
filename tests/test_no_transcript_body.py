@@ -8,7 +8,6 @@
 
 
 from youtube_summary.render_html import render_html
-from youtube_summary.render_md import render_markdown
 from youtube_summary.render_pdf import render_pdf
 
 
@@ -32,14 +31,14 @@ def _summary():
 
 
 def test_no_transcript_body(tmp_path):
-    """逐字稿原文不該出現在任何輸出。"""
+    """逐字稿原文不該出現在 HTML / PDF 輸出。
+
+    MD 逐字稿區段是本張工單（01-transcript-md）的工作，見
+    tests/test_transcript_md.py；這裡只守 HTML 與 PDF 不塞入逐字稿原文。
+    """
     html = render_html(_summary(), _meta(), outdir=tmp_path).read_text(encoding="utf-8")
     assert "逐字稿原文不該出現在輸出裡" not in html, "HTML 仍輸出逐字稿原文"
     assert "第二段逐字稿原文" not in html
-
-    md = render_markdown(_summary(), _meta(), outdir=tmp_path).read_text(encoding="utf-8")
-    assert "逐字稿原文不該出現在輸出裡" not in md
-    assert "第二段逐字稿原文" not in md
 
     pdf = render_pdf(_summary(), _meta(), outdir=tmp_path)
     import subprocess
