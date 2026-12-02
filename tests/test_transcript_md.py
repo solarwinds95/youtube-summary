@@ -93,3 +93,37 @@ def test_transcript_after_all_chapters(tmp_path):
     # 章節之間的分隔線不應再出現在逐字稿之後
     assert "\n---\n" not in tail
     assert tail.rstrip().endswith("```")
+
+
+def test_glued_timestamps_are_split(tmp_path):
+    """黏在一起的 text_timed 必須在輸出時拆行。
+
+    守的突變：移除 re.sub → 這條紅。
+    """
+    glued = "[00:00:05] 第一句[00:00:12] 第二句[00:00:14] 第三句"
+    content = _render(
+        tmp_path,
+        _summary([_chapter(1, text_timed=glued)]),
+        _meta(),
+    )
+    # 每一句都在自己的行上
+    assert "\n[00:00:05] 第一句" in content
+    assert "\n[00:00:12] 第二句" in content
+    assert "\n[00:00:14] 第三句" in content
+    # 不會出現兩個時間戳黏在同一行（排除程式碼區塊的開頭）
+    assert "第一句[00:00:12]" not in content
+
+
+def test_single_line_timestamp_not_doubled(tmp_path):
+    """行首的時間戳不該被再加換行（避免開頭多一個空行）。
+
+    守的突變：移除 (?<!^) → 這條紅。
+    """
+    single = "[00:00:01] 只有一句"
+    content = _render(
+        tmp_path,
+        _summary([_chapter(1, text_timed=single)]),
+        _meta(),
+    )
+    # 程式碼區塊開頭直接是時間戳，不是空行
+    assert "```\n[00:00:01] 只有一句" in content

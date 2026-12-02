@@ -120,6 +120,14 @@ def _render_transcript(summary: dict) -> str:
     written = 0
     for i, ch in enumerate(chapters, 1):
         body = str(ch.get("text_timed") or ch.get("text") or "").strip()
+        # text_timed 的格式是「[hh:mm:ss] 句子[hh:mm:ss] 句子」，句子之間沒有
+        # 分隔符（chapters.py:_timed_text 的設計，刻意不改——A/B 實測證明
+        # 給 LLM 加換行會讓它逐句解釋、捏造專有名詞音譯）。
+        # 只在輸出層拆：每個非行首的時間戳前插一個換行。
+        # (?<!^) 確保行首那個時間戳不會被再加一次換行（MULTILINE 才有作用，
+        # 這裡用 re.M）。
+        body = re.sub(r"(?<!^)(\[\d{2}:\d{2}:\d{2}\])", r"\n\1", body, flags=re.M)
+
         if not body:
             continue
         title = _escape_md(str(ch.get("title", "") or ""))
