@@ -278,7 +278,6 @@ def render_pdf(summary: Mapping, meta: Mapping,
     out_dir = Path(outdir) if outdir is not None else Path.cwd()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    video_id = str(meta["id"])
     title = meta.get("title", "untitled") or "untitled"
     slug = slugify(title)
     # 寫入位置就是 out_dir 下的候選路徑，不用 .resolve() 決定：resolve() 會跟隨 symlink，

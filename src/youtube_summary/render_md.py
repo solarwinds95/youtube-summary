@@ -156,7 +156,6 @@ def render_markdown(summary: dict, meta: dict,
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
 
-    video_id = str(meta["id"])
     title = meta.get("title", "untitled") or "untitled"
     slug = slugify(title) or "untitled"
 

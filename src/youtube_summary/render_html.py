@@ -267,7 +267,6 @@ def render_html(summary: dict, meta: dict,
     if not chapters:
         raise RenderError("章節列表為空")
 
-    video_id = str(meta["id"])
     lang = str(meta.get("lang", "zh-Hant") or "zh-Hant")
     # 檔名用標題 slug，與 md/pdf 一致；三種格式同一個資料夾、同一個檔名主體。
     title = meta.get("title", "untitled") or "untitled"

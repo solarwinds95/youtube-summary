@@ -120,7 +120,6 @@ def _build_chapter_prompt(chapter: dict, lang: str) -> str:
     出現在第幾秒」，後續抽幀就會去那幾秒抓畫面。餵沒有時間軸的純文字時，
     模型只能猜時間，截圖與內容就對不起來。
     """
-    title = chapter.get("title", "")
     text = chapter.get("text_timed") or chapter.get("text", "")
     return "\n".join([
         "以下是逐字稿，每句前面用 [hh:mm:ss] 標了它在影片中的時間。",
