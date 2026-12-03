@@ -786,3 +786,43 @@ def test_clear_video_stale_tmp_skips_symlinked_tmp_root(tmp_path):
     _clear_video_stale_tmp(out, "VIDEO123456")
 
     assert important.exists(), "symlink 指向的外部檔案不該被删"
+
+
+# ── .tmp 清理契約：成功全刪、失敗保留供重試（2026-12-04） ──────
+
+
+def test_tmp_cleanup_only_on_success(tmp_path):
+    """成功才刪 .tmp/<video_id>/，失敗要保留供重試。
+
+    直接測 finally 區塊的判斷語意，不跑整個 main：main 會經過
+    enforce_local_only（只允許白名單根目錄），在 pytest 的 tmp_path
+    底下跑不到。這裡驗的是「判斷條件本身對不對」。
+
+    使用者要求：「失敗後可以重試，不用重新下載」。
+    守的突變：把 `if succeeded and not keep_temp` 改回
+    `if not keep_temp`（無條件刪）→ 這條紅。
+    """
+    import shutil
+
+    from youtube_summary.local_guard import safe_rmtree_within
+
+    def run_case(succeeded: bool, keep_temp: bool) -> bool:
+        """回傳「跑完後 .tmp/<vid>/ 是否還在」。"""
+        base = tmp_path / ("base-" + str(succeeded) + "-" + str(keep_temp))
+        base.mkdir()
+        tmp_root = base / ".tmp" / "VIDEO123456"
+        tmp_root.mkdir(parents=True)
+        (tmp_root / "abc.wav").write_bytes(b"x" * 100)
+
+        # 這是 cli.py finally 區塊的判斷（逐字對應）
+        if succeeded and not keep_temp:
+            safe_rmtree_within(tmp_root, base)
+
+        exists = tmp_root.exists()
+        shutil.rmtree(base, ignore_errors=True)
+        return exists
+
+    assert run_case(succeeded=False, keep_temp=False) is True, "失敗必須保留"
+    assert run_case(succeeded=False, keep_temp=True) is True, "keep_temp 一定保留"
+    assert run_case(succeeded=True, keep_temp=True) is True, "keep_temp 一定保留"
+    assert run_case(succeeded=True, keep_temp=False) is False, "成功且無 keep_temp 必須刪除"

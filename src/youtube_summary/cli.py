@@ -553,6 +553,7 @@ def main(argv=None) -> int:
     tmp_root = Path(base_dir) / ".tmp" / video_id
     keep_temp = args.keep_temp
 
+    succeeded = False
     try:
         if need_text:
             result = run_pipeline(args.url, opts, tmp_root, output_dir,
@@ -563,6 +564,9 @@ def main(argv=None) -> int:
                 md_path=found["md"],
                 wanted=[f for f in formats if f in missing],
             )
+        # 關鍵：在 try 內設定，finally 才看得到成功狀態。
+        # 放在 try 外面（finally 之後）就太晚了 —— 那時刪除判斷已經跑過。
+        succeeded = True
     except CLIError as e:
         record_failure(base_dir, args.url, video_id, str(e), e.kind)
         return 1
@@ -579,8 +583,18 @@ def main(argv=None) -> int:
         traceback.print_exc()
         return 1
     finally:
-        # 層 2：清理 tmp dir（除非 --keep-temp）。
-        if not keep_temp:
+        # 層 2：清理 tmp dir。
+        #
+        # 2026-12-04 使用者定案（方案 A）：
+        #   成功 → 全刪（成果已產出，中間檔沒用了）
+        #   失敗 → 保留，24 小時內重試可沿用已下載的音檔／字幕，
+        #          不必重新跑 yt-dlp + whisper
+        #
+        # 誰負責清失敗殘留：下次同影片開工前的 _clear_video_stale_tmp()
+        # （只刪 mtime 超過 24 小時的內容，目錄本身保留），以及全域的
+        # _sweep_stale_tmp()。爆碟風險由 fetch_audio 的 except 已擋掉
+        # （失敗不留 500MB 原始下載檔）。--keep-temp 仍然無條件保留。
+        if succeeded and not keep_temp:
             # 安全-1 追加：清理路徑上任一層是 symlink 就不刪（見 safe_rmtree_within）。
             safe_rmtree_within(tmp_root, base_dir)
 
