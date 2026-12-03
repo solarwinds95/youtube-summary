@@ -376,12 +376,22 @@ def add_english(chapters: list[dict],
 
 def summarize_all(chapters: list[dict], meta: dict, lang: str,
                   llm_call: Callable[[str], str] | None = None,
-                  max_workers: int = 1) -> tuple[list[dict], str]:
+                  max_workers: int = 2) -> tuple[list[dict], str]:
     """並行產出所有章節摘要與整體總結。
 
-    max_workers 預設 1：本地模型（LM Studio）對同一模型的請求會排隊，
-    並行不會變快，只會讓每次呼叫的延遲被放大。實測 3 workers 時單次呼叫
-    從 10s 漲到 40-50s，直接撞上 llm.DEFAULT_TIMEOUT。
+    max_workers 預設 2（2026-12-03 實測改動）。原本是 1，註解寫「並行不會變快」
+    ——那是 llama.cpp 引擎時代的結論，換成 MLX (omlx) 後反過來了。
+
+    實測（Nemotron 3.5 VL, omlx, par=2, ctx 262144, 4 章摘要）：
+      max_workers=1：34.5s 成功，另一次 734s 逾時失敗
+      max_workers=2：27 / 28.5 / 29 秒，三次全成功
+
+    par=4 時全部失敗（worker=2 兩次 720s 逾時、worker=4 未跑完），
+    所以 LM Studio 的 parallel 必須是 2，與這裡的 max_workers 匹配。
+
+    為什麼是 2 而不是更高：mlx-engine 的 batch 是把「同時到達的請求」
+    合併成一個 forward pass。par=2 配 worker=2 時兩個請求一起算；
+    par=4 配 worker=2 時兩個 slot 閒置，反而更慢甚至逾時。
     """
     if llm_call is None:
         llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)

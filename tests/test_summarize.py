@@ -426,17 +426,30 @@ def test_summarize_chapter_strips_en_note():
 # ── 並行度：本地模型不是真並行，預設必須是 1 ──
 
 
-def test_summarize_all_defaults_to_serial():
-    """max_workers 預設必須是 1。本地模型並行只會變慢。"""
+def test_summarize_all_defaults_to_two_workers():
+    """max_workers 預設必須是 2，與 LM Studio 的 parallel=2 匹配。
+
+    2026-12-03 實測改動：原本預設 1，註解寫「本地模型並行只會變慢」，
+    那是 llama.cpp 引擎時代的結論。換成 MLX (omlx) 後：
+      worker=1：34.5s 成功、另一次 734s 逾時
+      worker=2：27 / 28.5 / 29 秒，三次全成功
+    par=4 時全部失敗，所以 parallel 和 max_workers 都必須是 2。
+
+    守的突變：把預設改回 1 或改成 4 → 這條紅。
+    """
     import inspect
     from youtube_summary.summarize import summarize_all
 
     sig = inspect.signature(summarize_all)
-    assert sig.parameters["max_workers"].default == 1
+    assert sig.parameters["max_workers"].default == 2
 
 
 def test_summarize_all_serial_makes_one_call_at_a_time():
-    """序列執行時，不會有兩次 LLM 呼叫同時進行。"""
+    """明確傳 max_workers=1 時，不會有兩次 LLM 呼叫同時進行。
+
+    這個測試驗的是「max_workers 參數真的會限制並行數」，不是預設值。
+    預設值另外由 test_summarize_all_defaults_to_two_workers 守。
+    """
     import threading
     from youtube_summary.summarize import summarize_all
 
@@ -459,7 +472,7 @@ def test_summarize_all_serial_makes_one_call_at_a_time():
         {"title": "B", "text": "b", "start": 1, "end": 2},
         {"title": "C", "text": "c", "start": 2, "end": 3},
     ]
-    summarize_all(chapters, {"title": "T"}, "zh-TW", fake_llm)
+    summarize_all(chapters, {"title": "T"}, "zh-TW", fake_llm, max_workers=1)
 
     assert max(max_concurrent) == 1, f"偵測到並行：{max_concurrent}"
 
