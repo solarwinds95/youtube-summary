@@ -140,40 +140,40 @@ def chat(
 
     effective_timeout = timeout if timeout is not None else DEFAULT_TIMEOUT
 
-    # 本地模型的延遲分布很寬（實測同一 prompt 從 10s 到 119s），單次逾時
-    # 不代表模型坏了，再試一次通常就快得多。其他錯誤不重試：連線被拒
-    # 或 JSON 壞掉重試一萬次也不會變。
+    # 逾時不重試（2026-12-03 使用者定案：「拿掉：失敗快，接受本地模型偶發
+    # 卡頓時會直接失敗」）。原本逾時會再試一次，實際效果是 caller 以為給
+    # 600 秒、真實上限變成 1200 秒 —— 讀耗時數字會誤判成「模型很慢」。
+    # 連線被拒或 JSON 壞掉本來就不重試（重試一萬次也不會變）。
     data = None
-    for attempt in range(2):
+    try:
+        with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
+            body = resp.read().decode("utf-8")
         try:
-            with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
-                body = resp.read().decode("utf-8")
-            try:
-                data = json.loads(body)
-            except json.JSONDecodeError as exc:
-                # 模型回了一堆不是 JSON 的東西。重試也修不好，但不能讓
-                # JSONDecodeError 漏到 CLI 層被記成 kind="unknown"。
-                raise LLMError(
-                    f"LLM 回應不是合法 JSON：{body[:120]}"
-                ) from exc
-            break
-        except (TimeoutError, socket.timeout) as exc:
-            if attempt == 1:
-                raise LLMError(f"LLM 呼叫逾時（已重試 1 次）：{exc}") from exc
-        except urllib.error.HTTPError as exc:
-            # 伺服器回的 4xx/5xx 不重試：重試只是把同一個錯請求再送一次，
-            # 而且第一次的請求可能還在跑（實測 400 就是這樣來的）。
-            # body 一定要帶進訊息 —— 少了它，只知道「Bad Request」，
-            # 分不出是參數錯、模型不存在、還是 context 超長。
-            try:
-                detail = exc.read().decode("utf-8", errors="replace")
-            except Exception:
-                detail = ""
+            data = json.loads(body)
+        except json.JSONDecodeError as exc:
+            # 模型回了一堆不是 JSON 的東西。重試也修不好，但不能讓
+            # JSONDecodeError 漏到 CLI 層被記成 kind="unknown"。
             raise LLMError(
-                f"LLM HTTP {exc.code}：{detail.strip()[:300] or exc.reason}"
+                f"LLM 回應不是合法 JSON：{body[:120]}"
             ) from exc
-        except urllib.error.URLError as exc:
-            raise LLMError(f"LLM 連線失敗：{exc.reason}") from exc
+    except (TimeoutError, socket.timeout) as exc:
+        raise LLMError(
+            f"LLM 呼叫逾時（{effective_timeout} 秒）：{exc}"
+        ) from exc
+    except urllib.error.HTTPError as exc:
+        # 伺服器回的 4xx/5xx 不重試：重試只是把同一個錯請求再送一次，
+        # 而且第一次的請求可能還在跑（實測 400 就是這樣來的）。
+        # body 一定要帶進訊息 —— 少了它，只知道「Bad Request」，
+        # 分不出是參數錯、模型不存在、還是 context 超長。
+        try:
+            detail = exc.read().decode("utf-8", errors="replace")
+        except Exception:
+            detail = ""
+        raise LLMError(
+            f"LLM HTTP {exc.code}：{detail.strip()[:300] or exc.reason}"
+        ) from exc
+    except urllib.error.URLError as exc:
+        raise LLMError(f"LLM 連線失敗：{exc.reason}") from exc
 
     if data is None:
         raise LLMError("LLM 呼叫未取得回應")

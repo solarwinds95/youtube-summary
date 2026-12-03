@@ -301,12 +301,21 @@ def test_default_timeout_is_at_least_180():
     assert DEFAULT_TIMEOUT >= 180
 
 
-def test_chat_retries_once_on_timeout(monkeypatch):
-    """第一次逾時，第二次成功——應該採用第二次。"""
+def test_chat_does_not_retry_on_timeout(monkeypatch):
+    """逾時只送一次就拋。守的突變：把 timeout 重試加回去。
+
+    2026-12-03 使用者定案拿掉重試：「失敗快，接受本地模型偶發卡頓時會直接
+    失敗」。重試的真實效果是 caller 以為給 600 秒、上限卻變成 1200 秒，
+    讀耗時數字會誤判。舊測試叫 test_chat_retries_once_on_timeout，斷言
+    呼叫兩次——那正是被移除的行為。
+    """
     import json as _json
     import urllib.request
 
+    import pytest
+
     from youtube_summary import llm
+    from youtube_summary.errors import LLMError
 
     calls = []
 
@@ -319,7 +328,7 @@ def test_chat_retries_once_on_timeout(monkeypatch):
 
         def read(self):
             return _json.dumps({
-                "choices": [{"message": {"content": "重試後的回答"}, "finish_reason": "stop"}]
+                "choices": [{"message": {"content": "第二次的回答"}, "finish_reason": "stop"}]
             }).encode()
 
     def fake_urlopen(req, timeout=None):
@@ -330,12 +339,13 @@ def test_chat_retries_once_on_timeout(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", fake_urlopen)
 
-    out = llm.chat("測試")
-    assert out == "重試後的回答"
-    assert len(calls) == 2, f"應該呼叫兩次，實際 {len(calls)}"
+    with pytest.raises(LLMError, match="逾時"):
+        llm.chat("測試")
+    assert len(calls) == 1, f"逾時後不該重試，實際呼叫 {len(calls)} 次"
 
 
-def test_chat_raises_after_retries_exhausted(monkeypatch):
+def test_chat_raises_on_timeout(monkeypatch):
+    """逾時直接拋 LLMError。守的突變：把 exc 吞掉回傳空字串。"""
     import urllib.request
 
     import pytest
