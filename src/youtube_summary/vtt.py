@@ -451,12 +451,21 @@ def _to_taiwan_opencc(text: str) -> str:
 
 
 def to_taiwan(text: str, source_lang: str) -> str:
-    """Convert text to Taiwanese Mandarin.
+    """Convert text to Taiwanese Mandarin via opencc s2twp.
 
-    - source_lang in ("zh-TW", "zh-Hant") → return as-is (already TW)
-    - other source languages → convert via opencc s2twp
+    不再依語言標籤跳過（2026-12-03 改）。原本 source_lang 是 zh-TW / zh-Hant
+    就原樣回傳，但標籤不可信：實測影片 7dFc67U5fRY 的字幕被 YouTube 標成
+    zh-Hant，內容卻是簡體「全球资本抛弃印尼」。照標籤跳過，標題就留在簡體。
+
+    為什麼可以無條件轉（實測 opencc s2twp）：
+      这是简体中文的测试。     → 這是簡體中文的測試。（轉繁）
+      這是一個繁體中文的測試。  → 原樣不變（idempotent）
+      軟件 硬件 資料庫          → 軟體 硬體 資料庫（字形與台灣用詞都轉）
+    對已是繁體的輸入再跑一次無害；只有簡體輸入會被改動。
+
+    呼叫端的責任：非中文來源（en / ja / de…）要先自行跳過，別把英文丟進來
+    —— s2twp 對英文雖然原樣輸出，但沒必要多跑一次 subprocess。
+    cli._to_taiwan_transcript / _to_taiwan_meta 都用 is_chinese_lang 擋掉了。
+    whisper 路線（transcribe.py:298）固定傳 "zh"，不受影響。
     """
-    if source_lang in ("zh-TW", "zh-Hant"):
-        return text
-
     return _to_taiwan_opencc(text)

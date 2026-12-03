@@ -152,10 +152,17 @@ def test_to_taiwan_cn_keeps_term(tmp_path) -> None:
     assert result == "專案"
 
 
-def test_to_taiwan_tw_keeps_as_is(tmp_path) -> None:
-    """to_taiwan('項目', 'zh-TW') == '項目'（不轉換）。"""
+def test_to_taiwan_tw_converts_terms(tmp_path) -> None:
+    """標成 zh-TW 也會轉——標籤不可信，opencc 對繁體 idempotent。
+
+    2026-12-03 改：原本 zh-TW/zh-Hant 原樣回傳，但 YouTube 會把簡體字幕
+    標成 zh-Hant（實測 7dFc67U5fRY），照標籤跳過就漏轉。
+
+    「項目 → 專案」是 s2twp 的台灣用詞轉換，對繁體輸入也會發生，
+    而且那正是我們要的。
+    """
     result = to_taiwan("項目", "zh-TW")
-    assert result == "項目"
+    assert result == "專案"
 
 
 def test_to_taiwan_cn_nums_to_tw(tmp_path) -> None:
@@ -228,15 +235,32 @@ def test_parse_vtt_short_time_minutes() -> None:
     assert parse_vtt("WEBVTT\n\n10:00.000 --> 10:01.000\nx")[0]["start"] == 600.0
 
 
-def test_to_taiwan_zh_tw_bypasses_opencc(monkeypatch) -> None:
-    """zh-TW 不得呼叫 opencc（已是台灣用詞）。"""
+def test_to_taiwan_zh_tw_still_calls_opencc(monkeypatch) -> None:
+    """zh-TW 也要走 opencc——標籤不可信（2026-12-03 改）。
+
+    守的突變：把 to_taiwan 內「zh-TW/zh-Hant 原樣回傳」加回去 → 這條紅。
+    """
     import youtube_summary.vtt as m
 
-    def fake(*a, **k):
-        raise AssertionError("zh-TW 不該呼叫 opencc")
+    called = []
+
+    def fake(text):
+        called.append(text)
+        return "已轉換"
 
     monkeypatch.setattr(m, "_to_taiwan_opencc", fake)
-    assert to_taiwan("專案與軟體", "zh-TW") == "專案與軟體"
+    assert to_taiwan("專案與軟體", "zh-TW") == "已轉換"
+    assert called == ["專案與軟體"]
+
+
+def test_to_taiwan_zh_hant_converts_simplified_content(monkeypatch) -> None:
+    """真實案例：標成 zh-Hant 但內容是簡體，必須轉。
+
+    這是 2026-12-03 的實際 bug：影片 7dFc67U5fRY 字幕標 zh-Hant、
+    內容是「全球资本抛弃印尼」，to_taiwan 照標籤跳過，標題留在簡體。
+    """
+    result = to_taiwan("全球资本抛弃印尼", "zh-Hant")
+    assert result == "全球資本拋棄印尼", f"實際 {result!r}"
 
 
 def test_parse_vtt_timing_line_flushes_previous_cue() -> None:
