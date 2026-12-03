@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import html
 import os
+import re
 import shutil
 import tempfile
 from datetime import datetime
@@ -138,6 +139,44 @@ def _render_chapter_pair(chapter: Mapping) -> str:
     return "\n".join(body)
 
 
+# ── Seam 5b：逐字稿附錄（獨立分頁，放正文之後）─────────────────
+
+def _render_transcript_appendix(summary: Mapping) -> str:
+    """逐字稿附錄。獨立分頁，放正文之後。
+
+    沒有 text_timed 的章節優雅跳過。
+    """
+    chapters = list(summary.get("chapters", []) or [])
+    if not chapters:
+        return ""
+
+    parts: list[str] = ['<section class="transcript-appendix">',
+                        "  <h1>逐字稿</h1>"]
+    written = 0
+    for i, ch in enumerate(chapters, 1):
+        body = str(ch.get("text_timed") or ch.get("text") or "").strip()
+        if not body:
+            continue
+        # 時間戳拆行（與 MD/HTML 一致）
+        body = re.sub(r"(?<!^)(\[\d{2}:\d{2}:\d{2}\])", r"\n\1", body, flags=re.M)
+        title = _escape(str(ch.get("title", "") or ""))
+        timerange = fmt_range(
+            float(ch.get("start", 0) or 0),
+            float(ch.get("end", 0) or 0),
+        )
+        parts.append('  <article class="transcript-chapter">')
+        parts.append(f'    <h3>{i:02d}. {title}</h3>')
+        parts.append(f'    <p class="transcript-time">{timerange}</p>')
+        parts.append(f"    <pre>{_escape(body)}</pre>")
+        parts.append("  </article>")
+        written += 1
+
+    if not written:
+        return ""
+    parts.append("</section>")
+    return "\n".join(parts)
+
+
 # ── Seam 2：組裝完整 HTML ────────────────────────────────
 
 _CSS = """
@@ -181,6 +220,15 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 .row { display: table; width: 100%; margin-bottom: 7px; }
 .row .zh, .row .en { display: table-cell; width: 50%; vertical-align: top; }
 .en { border-left: 1px solid #ccc; padding-left: 8px; color: #333; }
+
+.transcript-appendix { page-break-before: always; }
+.transcript-appendix h1 { font-size: 20pt; margin-bottom: 12mm; }
+.transcript-chapter { margin-bottom: 8mm; page-break-inside: avoid; }
+.transcript-chapter h3 { font-size: 12pt; margin: 0 0 2mm 0; }
+.transcript-time { font-size: 9pt; color: #666; margin: 0 0 3mm 0; }
+.transcript-chapter pre { font-family: inherit; font-size: 9.5pt;
+                          line-height: 1.5; white-space: pre-wrap;
+                          margin: 0; padding: 0; }
 """
 
 
@@ -209,6 +257,9 @@ def _build_html(summary: Mapping, meta: Mapping) -> str:
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
         parts.append(_render_chapter_pair(ch2))
+    transcript_html = _render_transcript_appendix(summary)
+    if transcript_html:
+        parts.append(transcript_html)
     parts.append("</body></html>")
     return "\n".join(parts)
 
