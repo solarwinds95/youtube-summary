@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import pytest
+
 
 
 from youtube_summary.chapters import (
@@ -384,3 +386,166 @@ def test_official_chapter_text_not_shifted():
     assert "bbb" in ch[1]["text"]
     assert "bbb" not in ch[2]["text"]
 
+
+
+# ── 長影片分段切章（2026-12-04 方案 B）──────────────────────
+
+
+def _make_segments(total_sec, seg_sec=5.0):
+    """建出涵蓋 total_sec 的逐字稿段落。"""
+    segs = []
+    t = 0.0
+    i = 0
+    while t < total_sec:
+        segs.append({"start": t, "end": min(t + seg_sec, total_sec), "text": f"第{i}句"})
+        t += seg_sec
+        i += 1
+    return segs
+
+
+def test_split_transcript_by_duration_cuts_after_crossing_threshold():
+    """邊界落在「讓累積時長超過門檻的那一段結束處」。
+
+    148 分鐘、每句 5 秒 → 應切成 5 段（4×1800 + 1700）。
+    守的突變：把比較改成 >= 或固定秒數硬切 → 段數或長度會變。
+    """
+    from youtube_summary.chapters import _split_transcript_by_duration
+
+    segs = _make_segments(8901)
+    parts = _split_transcript_by_duration(segs)
+
+    assert len(parts) == 5, f"應切 5 段，實際 {len(parts)}"
+    for p in parts[:-1]:
+        dur = p[-1]["end"] - p[0]["start"]
+        assert 1800 <= dur <= 1810, f"前段應略超過 1800 秒，實際 {dur}"
+
+
+def test_split_transcript_by_duration_no_loss_no_overlap():
+    """段落之間不重疊、不遺漏，總句數不變。
+
+    守的突變：start_idx 少加 1（重疊一句）或多加 1（漏一句）→ 總數不符。
+    """
+    from youtube_summary.chapters import _split_transcript_by_duration
+
+    segs = _make_segments(9000, seg_sec=7.0)
+    parts = _split_transcript_by_duration(segs)
+
+    assert sum(len(p) for p in parts) == len(segs), "總句數必須一致"
+    # 邊界：前一段最後一句的 end == 後一段第一句的 start
+    for a, b in zip(parts, parts[1:]):
+        assert a[-1]["end"] == b[0]["start"], "段落不得重疊"
+
+
+def test_split_transcript_by_duration_short_video_single_part():
+    """短於門檻的影片不切，回一段原封不動。
+
+    守的突變：門檻判斷寫反 → 短影片被切成多段。
+    """
+    from youtube_summary.chapters import _split_transcript_by_duration
+
+    segs = _make_segments(1200)          # 20 分鐘
+    parts = _split_transcript_by_duration(segs)
+    assert len(parts) == 1
+    assert parts[0] == segs
+
+
+def test_split_transcript_by_duration_merges_tiny_tail():
+    """尾巴太短（< 60 秒）要併回前一段，不產出碎章節。
+
+    守的突變：拿掉 min_tail_sec 判斷 → 會出現一個只有幾十秒的段。
+    """
+    from youtube_summary.chapters import _split_transcript_by_duration
+
+    # 1800 + 20 秒，最後 20 秒該併回第一段
+    segs = _make_segments(1820, seg_sec=5.0)
+    parts = _split_transcript_by_duration(segs)
+    assert len(parts) == 1, f"尾巴太短應併回，實際切成 {len(parts)} 段"
+
+
+def test_segment_topic_split_merges_with_absolute_time(monkeypatch):
+    """多段結果合併後，start/end 是整支影片的絕對秒數，index 連續。
+
+    守的突變：合併時忘了加 offset → 每段的時間都是從 0 開始（重疊）。
+    """
+    from youtube_summary import chapters as C
+
+    calls = []
+
+    def fake_topic(transcript, n, llm_call):
+        calls.append(len(transcript))
+        # 每段固定切成 2 章，時間取該段首尾
+        mid = len(transcript) // 2
+        return [
+            {"index": 0, "title": "A", "start": transcript[0]["start"],
+             "end": transcript[mid]["start"], "text": "", "source": "topic"},
+            {"index": 1, "title": "B", "start": transcript[mid]["start"],
+             "end": transcript[-1]["end"], "text": "", "source": "topic"},
+        ]
+
+    monkeypatch.setattr(C, "_topic_split", fake_topic)
+
+    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 3 段
+    merged = C._segment_topic_split(segs, lambda p: "")
+
+    assert len(calls) == 3, f"應呼叫 3 次，實際 {len(calls)}"
+    assert len(merged) == 6, f"3 段 × 2 章 = 6 章，實際 {len(merged)}"
+    assert [c["index"] for c in merged] == list(range(6)), "index 必須連續"
+    # 時間必須遞增（絕對座標）
+    for a, b in zip(merged, merged[1:]):
+        assert b["start"] >= a["start"], "時間軸必須單調遞增"
+    assert merged[-1]["end"] == pytest.approx(5400, abs=6), "最後一章應到影片結尾"
+
+
+def test_split_chapters_uses_segments_for_long_video(monkeypatch):
+    """split_chapters 對長影片（> 30 分、無官方章節）走分段路徑。
+
+    守的突變：把 duration > _SEGMENT_TARGET_SEC 的判斷拿掉
+    → 長影片還是走單次 _topic_split，這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    seen = {}
+
+    def fake_segment(transcript, llm_call, target_sec=None):
+        seen["segmented"] = True
+        return [{"index": 0, "title": "X", "start": 0, "end": transcript[-1]["end"],
+                 "text": "", "source": "topic"}]
+
+    def fake_single(transcript, n, llm_call):
+        seen["single"] = True
+        return []
+
+    monkeypatch.setattr(C, "_segment_topic_split", fake_segment)
+    monkeypatch.setattr(C, "_topic_split", fake_single)
+
+    long_segs = _make_segments(5400)
+    C.split_chapters({"title": "T", "chapters": ""}, long_segs, lambda p: "")
+    assert seen.get("segmented") is True, "長影片必須走分段"
+    assert seen.get("single") is None, "長影片不該走單次"
+
+
+def test_split_chapters_short_video_unchanged(monkeypatch):
+    """短影片（< 30 分）仍走原本的單次 _topic_split。
+
+    守的突變：門檻判斷寫反 → 短影片被送去分段，這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    seen = {}
+
+    def fake_segment(*a, **k):
+        seen["segmented"] = True
+        return []
+
+    def fake_single(transcript, n, llm_call):
+        seen["single"] = True
+        return [{"index": 0, "title": "X", "start": 0, "end": transcript[-1]["end"],
+                 "text": "", "source": "topic"}]
+
+    monkeypatch.setattr(C, "_segment_topic_split", fake_segment)
+    monkeypatch.setattr(C, "_topic_split", fake_single)
+
+    short = _make_segments(1200)      # 20 分鐘
+    C.split_chapters({"title": "T", "chapters": ""}, short, lambda p: "")
+    assert seen.get("single") is True, "短影片必須走單次"
+    assert seen.get("segmented") is None, "短影片不該走分段"

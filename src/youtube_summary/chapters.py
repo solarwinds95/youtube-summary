@@ -345,6 +345,106 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
     return chapters
 
 
+# ── 長影片分段切章（2026-12-04）─────────────────────────────────
+
+# 為什麼要分段：沒有官方章節時，_topic_split 會把整份逐字稿丟給 LLM 一次。
+# 20 分鐘影片約 5,000 字沒問題；148 分鐘約 30,000-50,000 字時，模型必須
+# 「讀完全文再規劃全局」，reasoning 吃光 10,000 max_tokens，正文回空
+# （實測 xSzizG0_LRY：finish_reason=length）。
+#
+# 分段後每段只有 30 分鐘逐字稿，prompt 規模回到短影片等級。
+_SEGMENT_TARGET_SEC = 1800.0    # 30 分鐘
+# 最後一段若短於這個秒數，併回前一段 —— 否則會產出一個只有幾十秒的碎章節。
+_SEGMENT_MIN_TAIL_SEC = 60.0
+
+
+def _split_transcript_by_duration(transcript: list[dict],
+                                  target_sec: float = _SEGMENT_TARGET_SEC,
+                                  min_tail_sec: float = _SEGMENT_MIN_TAIL_SEC,
+                                 ) -> list[list[dict]]:
+    """把逐字稿切成數段，每段累積時長盡量接近但會超過 target_sec。
+
+    邊界落在「讓累積時長超過 target_sec 的那一段結束處」，所以永遠不會
+    切斷一句話（2026-12-04 使用者定案）。
+
+    回傳至少一段；只有一段時就是原封不動的 transcript。
+    """
+    if not transcript:
+        return []
+    if target_sec <= 0:
+        return [transcript]
+
+    chunks: list[list[dict]] = []
+    start_idx = 0
+    base = transcript[0]["start"]
+    for i, seg in enumerate(transcript):
+        elapsed = seg["end"] - base
+        if elapsed < target_sec:
+            continue
+        # 這一段讓累積時長超過門檻 → 切在它結束處
+        chunks.append(transcript[start_idx:i + 1])
+        start_idx = i + 1
+        if start_idx < len(transcript):
+            base = transcript[start_idx]["start"]
+
+    if start_idx < len(transcript):
+        tail = transcript[start_idx:]
+        tail_sec = tail[-1]["end"] - tail[0]["start"]
+        if chunks and tail_sec < min_tail_sec:
+            # 尾巴太短，併回前一段，避免碎章節
+            chunks[-1] = chunks[-1] + tail
+        else:
+            chunks.append(tail)
+
+    return chunks or [transcript]
+
+
+def _widen_offsets(part: list[dict], origin: float) -> list[dict]:
+    """把一段逐字稿的索引與時間軸還原成整支影片的絕對座標。
+
+    _topic_split 內部用 enumerate 產生索引、用 seg["start"] 當時間；
+    餵給它的是整支影片的子集，索引會從 0 重來。這裡先把 start/end 平移，
+    _topic_split 回來的 start/end 就會是絕對時間。
+    """
+    return [dict(seg, start=seg["start"] - origin, end=seg["end"] - origin)
+            for seg in part]
+
+
+def _segment_topic_split(transcript: list[dict],
+                         llm_call: Callable[[str], str],
+                         target_sec: float = _SEGMENT_TARGET_SEC
+                        ) -> list[dict]:
+    """分段跑 _topic_split，再把結果接起來。
+
+    每段各自估章節數（用該段自己的時長），最後重新編號 index。
+    段落之間不重疊，所以不需要去重（使用者定案）。
+    """
+    parts = _split_transcript_by_duration(transcript, target_sec)
+    if len(parts) <= 1:
+        duration = transcript[-1]["end"] - transcript[0]["start"]
+        n = _estimate_n(duration, len(transcript))
+        return _topic_split(transcript, n, llm_call)
+
+    merged: list[dict] = []
+    cursor = 0          # parts 在整份 transcript 裡的起點索引
+    for part in parts:
+        offset = part[0]["start"]
+        local = _widen_offsets(part, offset)
+        duration = local[-1]["end"] - local[0]["start"]
+        n = _estimate_n(duration, len(local))
+        chapter_parts = _topic_split(local, n, llm_call)
+        for ch in chapter_parts:
+            merged.append(dict(
+                ch,
+                start=ch["start"] + offset,
+                end=ch["end"] + offset,
+                index=len(merged),
+            ))
+        cursor += len(part)
+
+    return merged
+
+
 # ── default LLM call (real HTTP) ─────────────────────────────────
 
 # Chapter splitting wants reproducible boundaries: the same transcript must
@@ -412,12 +512,19 @@ def split_chapters(meta: dict, transcript: list[dict],
 
     # Topic split via LLM
     duration = transcript[-1]["end"] - transcript[0]["start"]
-    n = _estimate_n(duration, len(transcript))
 
     if llm_call is None:
         llm_call = _default_llm_call
 
-    chapters = _topic_split(transcript, n, llm_call)
+    # 長影片分段切章（2026-12-04）：整份逐字稿一次丟給 LLM，148 分鐘的
+    # 影片會讓 reasoning 吃光 max_tokens、正文回空（實測 finish_reason=
+    # length）。超過門檻就分段各自切，再串接。邊界落在段落之間，
+    # 不會切斷句子，所以段落之間不重疊、不需要去重。
+    if duration > _SEGMENT_TARGET_SEC:
+        chapters = _segment_topic_split(transcript, llm_call)
+    else:
+        n = _estimate_n(duration, len(transcript))
+        chapters = _topic_split(transcript, n, llm_call)
 
     # Ensure gaps are filled
     _fill_gaps(chapters, transcript)
