@@ -175,6 +175,7 @@ from .fetch import fetch_audio, fetch_meta, fetch_subs
 from .vtt import parse_vtt, pick_source, to_taiwan
 from .transcribe import extract_vocabulary, transcribe
 from .chapters import split_chapters
+from .render_common import is_chinese_lang
 from .summarize import summarize_all
 from .render_common import slugify
 from .render_md import render_markdown
@@ -221,7 +222,7 @@ def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> No
 
 
 def _to_taiwan_transcript(transcript: list[dict], lang: str) -> list[dict]:
-    """把逐字稿每段轉成台灣繁體（zh-TW / zh-Hant 來源原樣不動）。
+    """把逐字稿每段轉成台灣繁體。中文來源一律轉，不看語言標籤。
 
     為什麼字幕路線需要這一步：whisper 路線在 transcribe.py 內就呼叫
     to_taiwan()，但字幕路線（manual / auto）直接 parse_vtt 之後回傳，
@@ -230,10 +231,22 @@ def _to_taiwan_transcript(transcript: list[dict], lang: str) -> list[dict]:
 
     2026-12-03 使用者要求「標題可以改繁體中文嗎」，根因就是這裡。
 
-    逐段轉而不是整份轉：opencc 是逐字轉換，分段呼叫結果等價，
-    但可以保留每段的時間軸結構，不必事後重新對齊。
+    為什麼不信 lang 標籤（2026-12-03 實測）：影片 7dFc67U5fRY 的字幕被
+    YouTube 標成 zh-Hant，內容卻是簡體「全球资本抛弃印尼」。作者標籤
+    不可靠，照標籤跳過就等於漏轉。
+
+    為什麼無條件轉是安全的（實測 opencc s2twp）：
+      这是简体中文的测试。    → 這是簡體中文的測試。（轉繁）
+      這是一個繁體中文的測試。 → 原樣不變（idempotent）
+      軟件 硬件 資料庫         → 軟體 硬體 資料庫（字形與台灣用詞都轉）
+    對已是繁體的輸入再跑一次無害；只有簡體輸入會被改動。
+
+    非中文來源（en / ja / de…）仍原樣回傳：s2twp 是簡→繁，英文丟進去
+    雖然原樣出來，但沒必要多跑一次 subprocess。
+
+    逐段轉而不是整份轉：保留每段的時間軸結構，不必事後重新對齊。
     """
-    if lang in ("zh-TW", "zh-Hant"):
+    if not is_chinese_lang(lang):
         return transcript
     return [dict(seg, text=to_taiwan(seg["text"], lang)) for seg in transcript]
 
@@ -244,8 +257,12 @@ def _to_taiwan_meta(meta: dict, lang: str) -> dict:
     逐字稿在 _to_taiwan_transcript 轉過了，但 meta 是另一條路：它來自
     yt-dlp，完全不經過 to_taiwan。不轉的話，檔名與章節標題仍是簡體，
     內文是繁體，同一份文件兩種字形。
+
+    同樣不信 lang 標籤，理由與 _to_taiwan_transcript 相同（該影片標成
+    zh-Hant 但內容是簡體）。opencc s2twp 對繁體輸入 idempotent，
+    無條件轉不會弄壞已正確的標題。
     """
-    if lang in ("zh-TW", "zh-Hant"):
+    if not is_chinese_lang(lang):
         return meta
     out = dict(meta)
     if out.get("title"):

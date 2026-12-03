@@ -550,21 +550,41 @@ def test_to_taiwan_transcript_converts_simplified(monkeypatch):
     assert segs[0]["text"] == "资本"
 
 
-def test_to_taiwan_transcript_leaves_traditional_untouched(monkeypatch):
-    """zh-TW / zh-Hant 來源原樣回傳，不呼叫 opencc。
+def test_to_taiwan_transcript_converts_even_when_labelled_zh_hant(monkeypatch):
+    """標成 zh-Hant 也要轉——YouTube 的語言標籤不可信。
 
-    守的突變：把 lang 判斷拿掉（全部轉）→ 繁體來源會被 s2twp 再跑一次。
+    2026-12-03 實測：影片 7dFc67U5fRY 的字幕被標成 zh-Hant，內容卻是
+    簡體「全球资本抛弃印尼」。照標籤跳過就等於漏轉。
+
+    守的突變：把 is_chinese_lang(lang) 換回 lang in ("zh-TW","zh-Hant")
+    → 這條紅（zh-Hant 會被跳過）。
+    """
+    from youtube_summary import cli
+
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: t.replace("资", "資"))
+
+    segs = [{"start": 0.0, "end": 1.0, "text": "资本"}]
+    for lang in ("zh-TW", "zh-Hant"):
+        out = cli._to_taiwan_transcript(segs, lang)
+        assert out[0]["text"] == "資本", (
+            f"lang={lang} 也必須轉繁，實際 {out[0]['text']!r}"
+        )
+
+
+def test_to_taiwan_transcript_skips_non_chinese(monkeypatch):
+    """英文/日文來源不呼叫 opencc（s2twp 是簡→繁，對英文沒用）。
+
+    守的突變：把 is_chinese_lang 判斷拿掉（全部都轉）→ 這條紅。
     """
     from youtube_summary import cli
 
     called = []
     monkeypatch.setattr(cli, "to_taiwan", lambda t, l: called.append(t) or t)
 
-    segs = [{"start": 0.0, "end": 1.0, "text": "資本"}]
-    for lang in ("zh-TW", "zh-Hant"):
-        out = cli._to_taiwan_transcript(segs, lang)
-        assert out == segs
-    assert called == [], f"zh-TW/zh-Hant 不該呼叫 opencc，實際 {called}"
+    segs = [{"start": 0.0, "end": 1.0, "text": "hello"}]
+    for lang in ("en", "ja", "de", ""):
+        assert cli._to_taiwan_transcript(segs, lang) == segs
+    assert called == [], f"非中文不該呼叫 opencc，實際 {called}"
 
 
 def test_to_taiwan_meta_converts_title_and_chapters(monkeypatch):
@@ -594,15 +614,31 @@ def test_to_taiwan_meta_converts_title_and_chapters(monkeypatch):
     assert meta["title"] == "全球资本"
 
 
-def test_to_taiwan_meta_leaves_traditional_untouched(monkeypatch):
-    """zh-TW 來源的 meta 原樣回傳。"""
+def test_to_taiwan_meta_converts_even_when_labelled_zh_hant(monkeypatch):
+    """標成 zh-Hant 的 meta 也要轉標題（同 transcript 的理由）。
+
+    守的突變：把 is_chinese_lang 換回 lang in ("zh-TW","zh-Hant") → 這條紅。
+    """
+    from youtube_summary import cli
+
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: t.replace("资", "資"))
+
+    meta = {"title": "全球资本", "chapters": [{"start_time": 0, "title": "资本外逃"}]}
+    out = cli._to_taiwan_meta(meta, "zh-Hant")
+    assert out["title"] == "全球資本"
+    assert out["chapters"][0]["title"] == "資本外逃"
+
+
+def test_to_taiwan_meta_skips_non_chinese(monkeypatch):
+    """英文來源的 meta 不轉（不呼叫 opencc）。"""
     from youtube_summary import cli
 
     called = []
     monkeypatch.setattr(cli, "to_taiwan", lambda t, l: called.append(t) or t)
 
-    meta = {"title": "資本", "chapters": [{"start_time": 0, "title": "章節"}]}
-    assert cli._to_taiwan_meta(meta, "zh-TW") == meta
+    meta = {"title": "Indonesia", "chapters": [{"start_time": 0, "title": "Intro"}]}
+    for lang in ("en", "ja", "de", ""):
+        assert cli._to_taiwan_meta(meta, lang) == meta
     assert called == []
 
 
