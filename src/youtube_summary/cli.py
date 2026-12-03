@@ -120,29 +120,39 @@ def _sweep_stale_tmp(output_dir: Path, max_age_hours: float = _STALE_TMP_HOURS) 
     return removed
 
 
-def _clear_video_tmp(output_dir: Path, video_id: str) -> None:
-    """刪掉 output_dir/.tmp/<video_id>/，開始工作前先清。
+def _clear_video_stale_tmp(output_dir: Path, video_id: str,
+                           max_age_hours: float = _STALE_TMP_HOURS) -> None:
+    """刪掉 output_dir/.tmp/<video_id>/ 這個「目錄」（不是內容）中夠舊的部分。
+
+    為什麼只刪內容、保留目錄：使用者要求「失敗後可以重試，不用重新下載」。
+    下載好的音檔／字幕放在 .tmp/<video_id>/ 裡，重試時直接沿用；只有超過
+    max_age_hours 的才算殘留，該清。
 
     與 _sweep_stale_tmp 的分工：
-      _sweep_stale_tmp  → 全域、只清 24 小時以上（避免誤殺正在跑的）
-      _clear_video_tmp  → 單一影片、無條件清（同一支影片不該並行）
+      _sweep_stale_tmp        → 全域、掃 .tmp/<任一影片>/，清整個目錄
+      _clear_video_stale_tmp  → 本支影片、只清目錄裡太舊的檔案，
+                                目錄本身保留（供重試沿用）
 
-    .tmp 是 symlink 時整段跳過，理由同 _sweep_stale_tmp：is_dir() 會跟隨
-    symlink，rmtree 就會刪到外部目錄。
+    .tmp 或 <video_id> 是 symlink 時整段跳過，理由同 _sweep_stale_tmp：
+    is_dir() 會跟隨 symlink，之後的 iterdir/unlink 就會動到外部目錄。
     """
     tmp_root = output_dir / ".tmp"
     if tmp_root.is_symlink():
         return
     target = tmp_root / video_id
-    if target.is_symlink():
-        # 單一影片目錄被換成 symlink：不跟隨，直接移除連結本身。
-        try:
-            target.unlink()
-        except OSError:
-            pass
+    if target.is_symlink() or not target.is_dir():
         return
-    if target.is_dir():
-        shutil.rmtree(target, ignore_errors=True)
+    cutoff = time.time() - max_age_hours * 3600
+    for entry in target.iterdir():
+        try:
+            if entry.stat().st_mtime >= cutoff:
+                continue        # 還新，可能是上次失敗留下的可重用檔案
+            if entry.is_dir() and not entry.is_symlink():
+                shutil.rmtree(entry, ignore_errors=True)
+            else:
+                entry.unlink()
+        except OSError:
+            continue
 
 
 # 各格式的檔名必須與 renderer 一致：md/pdf 帶 slug，html 不帶。
@@ -492,11 +502,11 @@ def main(argv=None) -> int:
         return 1
     video_id = m.group(1)
 
-    # 層 3b：開工前清掉「這支影片」的舊 .tmp（2026-12-03 使用者要求）。
-    # 層 3 的 _sweep_stale_tmp 只看 24 小時以上的，同一天重跑會沿用舊目錄，
-    # 殘留的 .wav / .mp4 就一直累積。這裡針對本支影片先清一次，
-    # 因為同一支影片不該有兩個並行工作（有的話後者本來也會互相破壞）。
-    _clear_video_tmp(Path(base_dir), video_id)
+    # 層 3b：開工前清掉「這支影片」.tmp 裡超過 24 小時的殘留（2026-12-03）。
+    # 層 3 的 _sweep_stale_tmp 清的是整個 .tmp/<影片>/ 目錄；這一層保留目錄，
+    # 只清太舊的檔案 —— 使用者要求「失敗後可以重試，不用重新下載」，
+    # 24 小時內下載好的音檔／字幕要留著給重試用。
+    _clear_video_stale_tmp(Path(base_dir), video_id)
 
     # 逐格式檢查：md/pdf/html 各自判斷，不是只看 md。
     # 只缺 pdf/html 時補產（finish_pipeline），不重跑整條寫入流程。

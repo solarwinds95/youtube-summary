@@ -669,54 +669,120 @@ def test_acquire_transcript_manual_converts_to_traditional(monkeypatch, tmp_path
 # ── 開工前清掉本影片的舊 .tmp（2026-12-03） ──────────
 
 
-def test_clear_video_tmp_removes_that_video_only(tmp_path):
-    """只清指定影片的目錄，其他影片的殘留不動。
+def _age_file(path, hours, base_time=None):
+    """把檔案 mtime 往前挪 hours 小時。"""
+    import os
+    import time as _t
+    when = (base_time or _t.time()) - hours * 3600
+    os.utime(path, (when, when))
 
-    守的突變：把 target = tmp_root / video_id 改成清整個 tmp_root
-    → 其他影片的殘留會被誤刪，這條紅。
+
+def test_clear_video_stale_tmp_keeps_recent_for_retry(tmp_path):
+    """24 小時內的檔案要留著，讓失敗重試不必重新下載。
+
+    這是使用者的明確要求：「失敗後可以重試，不用重新下載」。
+    守的突變：把 cutoff 判斷拿掉（全部刪）→ 這條紅。
     """
-    from youtube_summary.cli import _clear_video_tmp
+    from youtube_summary.cli import _clear_video_stale_tmp
 
     out = tmp_path / "output"
-    keep = out / ".tmp" / "OTHERVIDEO1"
-    keep.mkdir(parents=True)
-    (keep / "keep.wav").write_bytes(b"keep")
+    d = out / ".tmp" / "VIDEO123456"
+    d.mkdir(parents=True)
+    fresh = d / "abc.wav"
+    fresh.write_bytes(b"fresh" * 100)   # 剛下載完
 
-    gone = out / ".tmp" / "TARGETVIDE1"
-    gone.mkdir(parents=True)
-    (gone / "big.wav").write_bytes(b"x" * 1024)
+    _clear_video_stale_tmp(out, "VIDEO123456")
 
-    _clear_video_tmp(out, "TARGETVIDE1")
-
-    assert not gone.exists(), "目標影片的 .tmp 必須被清掉"
-    assert keep.exists() and (keep / "keep.wav").exists(), "其他影片的殘留不該被動"
+    assert fresh.exists(), "24 小時內的檔案必須保留（重試可用）"
+    assert d.exists(), "目錄本身要保留"
 
 
-def test_clear_video_tmp_survives_missing_dir(tmp_path):
-    """目錄不存在時不拋錯（第一次跑這支影片的情況）。"""
-    from youtube_summary.cli import _clear_video_tmp
+def test_clear_video_stale_tmp_removes_old_files(tmp_path):
+    """超過 24 小時的檔案要清掉。
 
-    _clear_video_tmp(tmp_path / "output", "NOPE1234567")  # 不該拋
+    守的突變：把 max_age_hours 判斷反向或拿掉 → 這條紅。
+    """
+    from youtube_summary.cli import _clear_video_stale_tmp
+
+    out = tmp_path / "output"
+    d = out / ".tmp" / "VIDEO123456"
+    d.mkdir(parents=True)
+    old = d / "stale.wav"
+    old.write_bytes(b"x" * 1024)
+    _age_file(old, 30)
+
+    _clear_video_stale_tmp(out, "VIDEO123456")
+
+    assert not old.exists(), "超過 24 小時的檔案必須清掉"
+    assert d.exists(), "目錄本身要保留"
 
 
-def test_clear_video_tmp_skips_symlinked_tmp_root(tmp_path):
+def test_clear_video_stale_tmp_removes_old_subdirectory(tmp_path):
+    """超過 24 小時的子目錄整段清掉（fetch-* 殘留）。"""
+    from youtube_summary.cli import _clear_video_stale_tmp
+
+    out = tmp_path / "output"
+    d = out / ".tmp" / "VIDEO123456"
+    sub = d / "fetch-abcd"
+    sub.mkdir(parents=True)
+    (sub / "x.part").write_bytes(b"part")
+    _age_file(sub, 30)
+
+    _clear_video_stale_tmp(out, "VIDEO123456")
+
+    assert not sub.exists()
+
+
+def test_clear_video_stale_tmp_does_not_touch_other_videos(tmp_path):
+    """只動本支影片的目錄，其他影片的殘留不動。
+
+    守的突變：把 target = tmp_root / video_id 改成 tmp_root → 這條紅。
+    """
+    from youtube_summary.cli import _clear_video_stale_tmp
+
+    out = tmp_path / "output"
+    other = out / ".tmp" / "OTHERVIDEO1"
+    other.mkdir(parents=True)
+    (other / "keep.wav").write_bytes(b"keep")
+    _age_file(other / "keep.wav", 30)   # 很舊，但那是別支影片的
+
+    mine = out / ".tmp" / "VIDEO123456"
+    mine.mkdir(parents=True)
+    (mine / "old.wav").write_bytes(b"old")
+    _age_file(mine / "old.wav", 30)
+
+    _clear_video_stale_tmp(out, "VIDEO123456")
+
+    assert not (mine / "old.wav").exists(), "本支影片的舊檔要清"
+    assert (other / "keep.wav").exists(), "其他影片的檔案不該被動"
+
+
+def test_clear_video_stale_tmp_survives_missing_dir(tmp_path):
+    """目錄不存在時不拋錯（第一次跑這支影片）。"""
+    from youtube_summary.cli import _clear_video_stale_tmp
+
+    _clear_video_stale_tmp(tmp_path / "output", "NOPE1234567")
+
+
+def test_clear_video_stale_tmp_skips_symlinked_tmp_root(tmp_path):
     """.tmp 是 symlink 時整段跳過（安全規則，不跟隨 symlink）。
 
-    守的突變：拿掉 is_symlink() 檢查 → 會刪到外部目錄，這條紅。
+    守的突變：拿掉 is_symlink() 檢查 → 會動到外部目錄，這條紅。
     """
-    from youtube_summary.cli import _clear_video_tmp
+    from youtube_summary.cli import _clear_video_stale_tmp
 
     outside = tmp_path / "outside"
     outside.mkdir()
-    victim = outside / "TARGETVIDE1"
+    victim = outside / "VIDEO123456"
     victim.mkdir()
-    (victim / "important.txt").write_bytes(b"do not delete")
+    important = victim / "important.txt"
+    important.write_bytes(b"do not delete")
+    _age_file(important, 30)   # 很舊，但不在我們的樹裡
 
     out = tmp_path / "output"
     out.mkdir()
     (out / ".tmp").symlink_to(outside, target_is_directory=True)
 
-    _clear_video_tmp(out, "TARGETVIDE1")
+    _clear_video_stale_tmp(out, "VIDEO123456")
 
-    assert victim.exists(), "symlink 指向的目錄不該被删除"
-    assert (victim / "important.txt").exists()
+    assert important.exists(), "symlink 指向的外部檔案不該被删"
