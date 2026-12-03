@@ -172,7 +172,7 @@ def check_existing(outdir, video_id: str, formats: list[str],
 
 
 from .fetch import fetch_audio, fetch_meta, fetch_subs
-from .vtt import parse_vtt, pick_source
+from .vtt import parse_vtt, pick_source, to_taiwan
 from .transcribe import extract_vocabulary, transcribe
 from .chapters import split_chapters
 from .summarize import summarize_all
@@ -220,6 +220,46 @@ def record_failure(outdir, url: str, video_id: str, error: str, kind: str) -> No
         print(f"無法寫入失敗記錄 {outdir}/failures.jsonl：{exc}", file=sys.stderr)
 
 
+def _to_taiwan_transcript(transcript: list[dict], lang: str) -> list[dict]:
+    """把逐字稿每段轉成台灣繁體（zh-TW / zh-Hant 來源原樣不動）。
+
+    為什麼字幕路線需要這一步：whisper 路線在 transcribe.py 內就呼叫
+    to_taiwan()，但字幕路線（manual / auto）直接 parse_vtt 之後回傳，
+    整條路沒有任何轉換。結果是簡體字幕的影片，章節標題、摘要、逐字稿
+    全是簡體，而 whisper 的同一支影片是繁體 —— 兩條路線行為不一致。
+
+    2026-12-03 使用者要求「標題可以改繁體中文嗎」，根因就是這裡。
+
+    逐段轉而不是整份轉：opencc 是逐字轉換，分段呼叫結果等價，
+    但可以保留每段的時間軸結構，不必事後重新對齊。
+    """
+    if lang in ("zh-TW", "zh-Hant"):
+        return transcript
+    return [dict(seg, text=to_taiwan(seg["text"], lang)) for seg in transcript]
+
+
+def _to_taiwan_meta(meta: dict, lang: str) -> dict:
+    """把 meta 的標題與章節標題轉成台灣繁體。
+
+    逐字稿在 _to_taiwan_transcript 轉過了，但 meta 是另一條路：它來自
+    yt-dlp，完全不經過 to_taiwan。不轉的話，檔名與章節標題仍是簡體，
+    內文是繁體，同一份文件兩種字形。
+    """
+    if lang in ("zh-TW", "zh-Hant"):
+        return meta
+    out = dict(meta)
+    if out.get("title"):
+        out["title"] = to_taiwan(str(out["title"]), lang)
+    chapters = out.get("chapters")
+    if isinstance(chapters, list):
+        out["chapters"] = [
+            dict(c, title=to_taiwan(str(c.get("title", "")), lang))
+            if isinstance(c, dict) else c
+            for c in chapters
+        ]
+    return out
+
+
 def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
                        vocabulary: list[str] | None = None):
     """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。
@@ -238,7 +278,7 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
         vtt_path = fetch_subs(url, lang, auto=(kind == "auto"), outdir=Path(workdir))
         text = vtt_path.read_text(encoding="utf-8") if vtt_path else ""
         transcript = parse_vtt(text)
-        return transcript, kind
+        return _to_taiwan_transcript(transcript, lang), kind
 
     if kind == "whisper":
         audio = fetch_audio(url, Path(workdir))
@@ -275,6 +315,7 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
 
     source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
+    meta = _to_taiwan_meta(meta, chosen_lang)
     # 從標題抽英文專有名詞，給 whisper 當 initial_prompt。標題幾乎一定會
     # 提到主要公司或產品，那正是 ASR 最容易聽錯的部分。
     transcript, _provenance = acquire_transcript(
@@ -333,6 +374,7 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
 
     source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
+    meta = _to_taiwan_meta(meta, chosen_lang)
     transcript, provenance = acquire_transcript(
         source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False)
     )

@@ -522,3 +522,109 @@ def test_dunder_main_exists_and_callable():
 
 
 
+
+
+# ── 字幕來源要轉台灣繁體（2026-12-03） ─────────────
+
+
+def test_to_taiwan_transcript_converts_simplified(monkeypatch):
+    """簡體字幕要逐段轉繁，時間軸欄位保留。
+
+    守的突變：拿掉 _to_taiwan_transcript 的呼叫 → 這條紅。
+    背景：whisper 路線在 transcribe.py 內就轉繁，字幕路線原本完全沒轉，
+    同一支影片兩條路線字形不一致。
+    """
+    from youtube_summary import cli
+
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: t.replace("资", "資"))
+
+    segs = [
+        {"start": 0.0, "end": 1.0, "text": "资本"},
+        {"start": 1.0, "end": 2.0, "text": "抛弃"},
+    ]
+    out = cli._to_taiwan_transcript(segs, "zh")
+
+    assert [s["text"] for s in out] == ["資本", "抛弃"]
+    assert out[0]["start"] == 0.0 and out[0]["end"] == 1.0
+    # 不可就地改動傳入的 list
+    assert segs[0]["text"] == "资本"
+
+
+def test_to_taiwan_transcript_leaves_traditional_untouched(monkeypatch):
+    """zh-TW / zh-Hant 來源原樣回傳，不呼叫 opencc。
+
+    守的突變：把 lang 判斷拿掉（全部轉）→ 繁體來源會被 s2twp 再跑一次。
+    """
+    from youtube_summary import cli
+
+    called = []
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: called.append(t) or t)
+
+    segs = [{"start": 0.0, "end": 1.0, "text": "資本"}]
+    for lang in ("zh-TW", "zh-Hant"):
+        out = cli._to_taiwan_transcript(segs, lang)
+        assert out == segs
+    assert called == [], f"zh-TW/zh-Hant 不該呼叫 opencc，實際 {called}"
+
+
+def test_to_taiwan_meta_converts_title_and_chapters(monkeypatch):
+    """meta 的 title 與每個章節 title 都要轉繁，其他欄位不動。
+
+    守的突變：只轉 title 忘記 chapters，或反過來 → 這條紅。
+    """
+    from youtube_summary import cli
+
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: t.replace("资", "資"))
+
+    meta = {
+        "title": "全球资本",
+        "duration": 1200,
+        "chapters": [
+            {"start_time": 0, "end_time": 100, "title": "资本外逃"},
+            {"start_time": 100, "end_time": 200, "title": "无关"},
+        ],
+    }
+    out = cli._to_taiwan_meta(meta, "zh")
+
+    assert out["title"] == "全球資本"
+    assert [c["title"] for c in out["chapters"]] == ["資本外逃", "无关"]
+    assert out["duration"] == 1200
+    assert out["chapters"][0]["start_time"] == 0
+    # 不可就地改動
+    assert meta["title"] == "全球资本"
+
+
+def test_to_taiwan_meta_leaves_traditional_untouched(monkeypatch):
+    """zh-TW 來源的 meta 原樣回傳。"""
+    from youtube_summary import cli
+
+    called = []
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: called.append(t) or t)
+
+    meta = {"title": "資本", "chapters": [{"start_time": 0, "title": "章節"}]}
+    assert cli._to_taiwan_meta(meta, "zh-TW") == meta
+    assert called == []
+
+
+def test_acquire_transcript_manual_converts_to_traditional(monkeypatch, tmp_path):
+    """kind=manual 且來源 lang 是 zh → 回傳的逐字稿要轉繁。
+
+    守的突變：acquire_transcript 的字幕分支把 _to_taiwan_transcript 拿掉，
+    直接 return parse_vtt(...) → 這條紅。
+    （前面兩條 _to_taiwan_transcript 的測試只驗 helper 本身，
+      驗不到「helper 有沒有被接上去」。）
+    """
+    vtt = tmp_path / "x.vtt"
+    vtt.write_text("WEBVTT\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "fetch_subs", lambda url, lang, auto, outdir: vtt)
+    monkeypatch.setattr(cli, "parse_vtt",
+                        lambda t: [{"start": 0.0, "end": 1.0, "text": "资本"}])
+    monkeypatch.setattr(cli, "to_taiwan", lambda t, l: t.replace("资", "資"))
+
+    transcript, provenance = cli.acquire_transcript(
+        {"kind": "manual"}, "url", "zh", tmp_path, False
+    )
+    assert provenance == "manual"
+    assert transcript[0]["text"] == "資本", (
+        f"字幕路線必須轉繁，實際 {transcript[0]['text']!r}"
+    )
