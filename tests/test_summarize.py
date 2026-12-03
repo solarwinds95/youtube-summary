@@ -426,6 +426,34 @@ def test_summarize_chapter_strips_en_note():
 # ── 並行度：本地模型不是真並行，預設必須是 1 ──
 
 
+def test_summarize_all_passes_chapter_timeout(monkeypatch):
+    """summarize_all 建的 llm_call 必須帶 600 秒，不是預設 180 秒。
+
+    2026-12-03 修的真 bug：summarize_all 原本只給 max_tokens，於是
+    summarize_chapter 內「llm_call is None 才建 600 秒 partial」的分支
+    永遠走不到，實際跑的是 180 秒。真實症狀：7 章影片第 4 章就逾時。
+
+    守的突變：把 timeout=_CHAPTER_SUMMARY_TIMEOUT 拿掉 → 這條紅。
+    """
+    captured = {}
+
+    def fake_chat(prompt, *, max_tokens=None, temperature=None, timeout=None):
+        captured["timeout"] = timeout
+        return '{"summary": "章節摘要"}'
+
+    monkeypatch.setattr("youtube_summary.llm.chat", fake_chat)
+
+    from youtube_summary.summarize import _CHAPTER_SUMMARY_TIMEOUT, summarize_all
+
+    chapters = [{"index": 0, "title": "T", "start": 0, "end": 10,
+                 "text": "內容", "text_timed": "[00:00:00] 內容", "source": "official"}]
+    summarize_all(chapters, {"title": "T"}, "zh-TW")
+
+    assert captured.get("timeout") == _CHAPTER_SUMMARY_TIMEOUT, (
+        f"章節摘要必須用 _CHAPTER_SUMMARY_TIMEOUT，實際 {captured.get('timeout')}"
+    )
+
+
 def test_summarize_all_defaults_to_one_worker():
     """max_workers 預設必須是 1（序列）。
 

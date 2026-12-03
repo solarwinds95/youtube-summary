@@ -398,8 +398,17 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
     LM Studio 的 parallel 仍設 2（另一顆常駐模型也需要），但這裡只發一個
     請求，兩個 slot 不會被本程式同時佔用。
     """
+    # timeout 必須在這裡給（2026-12-03 修）。原本只傳 max_tokens，於是
+    # 往下傳的 llm_call 永遠用 llm.DEFAULT_TIMEOUT（180 秒）；summarize_chapter
+    # 內部那段「llm_call is None 才建 600 秒 partial」的分支根本走不到。
+    # 真實症狀：7 章影片跑到第 4 章 180 秒逾時，整支失敗；而直接呼叫
+    # llm.chat(timeout=600) 的診斷腳本 7/7 成功 —— 差別就在這裡。
     if llm_call is None:
-        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
+        llm_call = functools.partial(
+            llm.chat,
+            max_tokens=_SUMMARIZE_MAX_TOKENS,
+            timeout=_CHAPTER_SUMMARY_TIMEOUT,
+        )
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
