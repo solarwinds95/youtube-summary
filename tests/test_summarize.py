@@ -426,22 +426,24 @@ def test_summarize_chapter_strips_en_note():
 # ── 並行度：本地模型不是真並行，預設必須是 1 ──
 
 
-def test_summarize_all_defaults_to_two_workers():
-    """max_workers 預設必須是 2，與 LM Studio 的 parallel=2 匹配。
+def test_summarize_all_defaults_to_one_worker():
+    """max_workers 預設必須是 1（序列）。
 
-    2026-12-03 實測改動：原本預設 1，註解寫「本地模型並行只會變慢」，
-    那是 llama.cpp 引擎時代的結論。換成 MLX (omlx) 後：
-      worker=1：34.5s 成功、另一次 734s 逾時
-      worker=2：27 / 28.5 / 29 秒，三次全成功
-    par=4 時全部失敗，所以 parallel 和 max_workers 都必須是 2。
+    2026-12-03 改回序列（使用者定案方案 A）。先前短暫改成 2，依據是
+    4 章小規模的實測（worker=2 快 5-7 秒）。真實影片推翻它：
+      7 章、每章 95-162 秒（cTggDQKJlZo）：
+        worker=1：7/7 成功，總 1103.7s，單章 50.9-259.9s
+        worker=2：891s 逾時失敗
+    並行時每個請求都吃同一份 600 秒配額，但分到的算力減半；
+    章節一長就撞逾時。序列慢 18 分鐘，但可預測、一定跑得完。
 
-    守的突變：把預設改回 1 或改成 4 → 這條紅。
+    守的突變：把預設改回 2 → 這條紅。
     """
     import inspect
     from youtube_summary.summarize import summarize_all
 
     sig = inspect.signature(summarize_all)
-    assert sig.parameters["max_workers"].default == 2
+    assert sig.parameters["max_workers"].default == 1
 
 
 def test_summarize_all_serial_makes_one_call_at_a_time():

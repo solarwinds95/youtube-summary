@@ -376,22 +376,27 @@ def add_english(chapters: list[dict],
 
 def summarize_all(chapters: list[dict], meta: dict, lang: str,
                   llm_call: Callable[[str], str] | None = None,
-                  max_workers: int = 2) -> tuple[list[dict], str]:
-    """並行產出所有章節摘要與整體總結。
+                  max_workers: int = 1) -> tuple[list[dict], str]:
+    """產出所有章節摘要與整體總結。
 
-    max_workers 預設 2（2026-12-03 實測改動）。原本是 1，註解寫「並行不會變快」
-    ——那是 llama.cpp 引擎時代的結論，換成 MLX (omlx) 後反過來了。
+    max_workers 預設 1（2026-12-03 改回序列，使用者定案方案 A）。
 
-    實測（Nemotron 3.5 VL, omlx, par=2, ctx 262144, 4 章摘要）：
-      max_workers=1：34.5s 成功，另一次 734s 逾時失敗
-      max_workers=2：27 / 28.5 / 29 秒，三次全成功
+    為什麼從 2 改回 1 —— 真實規模的實測推翻小規模結論：
 
-    par=4 時全部失敗（worker=2 兩次 720s 逾時、worker=4 未跑完），
-    所以 LM Studio 的 parallel 必須是 2，與這裡的 max_workers 匹配。
+      4 章、每章約 35 秒音檔（小規模）：
+        worker=1：34.5s 成功，另一次 734s 逾時
+        worker=2：27 / 28.5 / 29 秒，三次全成功
 
-    為什麼是 2 而不是更高：mlx-engine 的 batch 是把「同時到達的請求」
-    合併成一個 forward pass。par=2 配 worker=2 時兩個請求一起算；
-    par=4 配 worker=2 時兩個 slot 閒置，反而更慢甚至逾時。
+      7 章、每章 95-162 秒音檔（真實影片 cTggDQKJlZo）：
+        worker=1：7/7 成功，序列 1103.7s，單章 50.9-259.9s
+        worker=2：891s 逾時失敗
+
+    教訓：小規模的速度結論不能外推到真實規模。並行時每個請求都吃同一份
+    600 秒配額，但實際分到的算力減半；章節一長就撞逾時。序列雖然慢 18 分鐘，
+    但可預測、一定跑得完。
+
+    LM Studio 的 parallel 仍設 2（另一顆常駐模型也需要），但這裡只發一個
+    請求，兩個 slot 不會被本程式同時佔用。
     """
     if llm_call is None:
         llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
