@@ -120,6 +120,31 @@ def _sweep_stale_tmp(output_dir: Path, max_age_hours: float = _STALE_TMP_HOURS) 
     return removed
 
 
+def _clear_video_tmp(output_dir: Path, video_id: str) -> None:
+    """刪掉 output_dir/.tmp/<video_id>/，開始工作前先清。
+
+    與 _sweep_stale_tmp 的分工：
+      _sweep_stale_tmp  → 全域、只清 24 小時以上（避免誤殺正在跑的）
+      _clear_video_tmp  → 單一影片、無條件清（同一支影片不該並行）
+
+    .tmp 是 symlink 時整段跳過，理由同 _sweep_stale_tmp：is_dir() 會跟隨
+    symlink，rmtree 就會刪到外部目錄。
+    """
+    tmp_root = output_dir / ".tmp"
+    if tmp_root.is_symlink():
+        return
+    target = tmp_root / video_id
+    if target.is_symlink():
+        # 單一影片目錄被換成 symlink：不跟隨，直接移除連結本身。
+        try:
+            target.unlink()
+        except OSError:
+            pass
+        return
+    if target.is_dir():
+        shutil.rmtree(target, ignore_errors=True)
+
+
 # 各格式的檔名必須與 renderer 一致：md/pdf 帶 slug，html 不帶。
 # render_html 寫的是 <video_id>.html（自始如此）；若用 "-*" 會永遠找不到。
 _OUTPUT_PATTERNS = {
@@ -466,6 +491,12 @@ def main(argv=None) -> int:
         print(msg, file=sys.stderr)
         return 1
     video_id = m.group(1)
+
+    # 層 3b：開工前清掉「這支影片」的舊 .tmp（2026-12-03 使用者要求）。
+    # 層 3 的 _sweep_stale_tmp 只看 24 小時以上的，同一天重跑會沿用舊目錄，
+    # 殘留的 .wav / .mp4 就一直累積。這裡針對本支影片先清一次，
+    # 因為同一支影片不該有兩個並行工作（有的話後者本來也會互相破壞）。
+    _clear_video_tmp(Path(base_dir), video_id)
 
     # 逐格式檢查：md/pdf/html 各自判斷，不是只看 md。
     # 只缺 pdf/html 時補產（finish_pipeline），不重跑整條寫入流程。

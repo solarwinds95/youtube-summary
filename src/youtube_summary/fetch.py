@@ -343,10 +343,13 @@ def fetch_audio(url: str, outdir: Path) -> Path:
         downloaded.unlink(missing_ok=True)
         return target
     except Exception:
+        # 失敗時把所有本次新增的檔案清乾淨，包含 downloaded。
+        # 原本保留 downloaded 當「證據」，但那是 500MB 的音檔，反覆失敗
+        # 會把硬碟塞爆（2026-12-03 使用者要求）。證據價值改由呼叫端的
+        # record_failure() 承擔：它記 url / kind / 錯誤訊息，不需要檔案本體。
+        # 也順手清 .part / .ytdl，那些是 yt-dlp 中斷時留下的半成品，
+        # 不在 before 快照裡就代表是這次產生的。
         for f in set(outdir.iterdir()) - before:
-            # 保留原始下載檔：ffmpeg 階段失敗時把它當證據留下（S5）
-            if downloaded is not None and f == downloaded:
-                continue
             try:
                 f.unlink()
             except OSError:

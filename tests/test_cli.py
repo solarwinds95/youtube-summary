@@ -664,3 +664,59 @@ def test_acquire_transcript_manual_converts_to_traditional(monkeypatch, tmp_path
     assert transcript[0]["text"] == "資本", (
         f"字幕路線必須轉繁，實際 {transcript[0]['text']!r}"
     )
+
+
+# ── 開工前清掉本影片的舊 .tmp（2026-12-03） ──────────
+
+
+def test_clear_video_tmp_removes_that_video_only(tmp_path):
+    """只清指定影片的目錄，其他影片的殘留不動。
+
+    守的突變：把 target = tmp_root / video_id 改成清整個 tmp_root
+    → 其他影片的殘留會被誤刪，這條紅。
+    """
+    from youtube_summary.cli import _clear_video_tmp
+
+    out = tmp_path / "output"
+    keep = out / ".tmp" / "OTHERVIDEO1"
+    keep.mkdir(parents=True)
+    (keep / "keep.wav").write_bytes(b"keep")
+
+    gone = out / ".tmp" / "TARGETVIDE1"
+    gone.mkdir(parents=True)
+    (gone / "big.wav").write_bytes(b"x" * 1024)
+
+    _clear_video_tmp(out, "TARGETVIDE1")
+
+    assert not gone.exists(), "目標影片的 .tmp 必須被清掉"
+    assert keep.exists() and (keep / "keep.wav").exists(), "其他影片的殘留不該被動"
+
+
+def test_clear_video_tmp_survives_missing_dir(tmp_path):
+    """目錄不存在時不拋錯（第一次跑這支影片的情況）。"""
+    from youtube_summary.cli import _clear_video_tmp
+
+    _clear_video_tmp(tmp_path / "output", "NOPE1234567")  # 不該拋
+
+
+def test_clear_video_tmp_skips_symlinked_tmp_root(tmp_path):
+    """.tmp 是 symlink 時整段跳過（安全規則，不跟隨 symlink）。
+
+    守的突變：拿掉 is_symlink() 檢查 → 會刪到外部目錄，這條紅。
+    """
+    from youtube_summary.cli import _clear_video_tmp
+
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    victim = outside / "TARGETVIDE1"
+    victim.mkdir()
+    (victim / "important.txt").write_bytes(b"do not delete")
+
+    out = tmp_path / "output"
+    out.mkdir()
+    (out / ".tmp").symlink_to(outside, target_is_directory=True)
+
+    _clear_video_tmp(out, "TARGETVIDE1")
+
+    assert victim.exists(), "symlink 指向的目錄不該被删除"
+    assert (victim / "important.txt").exists()

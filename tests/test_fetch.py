@@ -989,8 +989,15 @@ def test_network_error_is_classified(monkeypatch, tmp_path):
         assert e.kind == "network"
 
 
-def test_ffmpeg_failure_keeps_original(monkeypatch, tmp_path):
-    """S5: ffmpeg failure must keep original."""
+def test_ffmpeg_failure_cleans_up_original(monkeypatch, tmp_path):
+    """ffmpeg 失敗時，原始下載檔也要刪掉。
+
+    2026-12-03 使用者指示：「除了 downloaded」——原本的 S5 規則刻意保留
+    原始下載檔當證據，但那是 500MB 的音檔，反覆失敗會把硬碟塞爆。
+    證據價值改由呼叫端的 record_failure() 承擔（記 url / kind / 訊息）。
+
+    守的突變：把 except 裡「清掉所有新增檔案」改回「跳過 downloaded」→ 這條紅。
+    """
     original = tmp_path / "abc.wav"
 
     def fake_run(args, **kw):
@@ -1007,7 +1014,9 @@ def test_ffmpeg_failure_keeps_original(monkeypatch, tmp_path):
         fetch_audio("https://www.youtube.com/watch?v=abc", tmp_path)
     except Exception:
         pass
-    assert original.exists(), "S5 violated: original deleted on ffmpeg failure"
+    assert not original.exists(), (
+        "ffmpeg 失敗後原始下載檔必須刪除，否則反覆失敗會塞爆硬碟"
+    )
 
 
 def test_fetch_video_is_mp4_only(monkeypatch, tmp_path):
