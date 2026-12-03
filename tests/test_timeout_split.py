@@ -43,8 +43,11 @@ def test_others_use_default(fn_name):
     )
 
 
-def test_chapter_split_uses_default():
-    """章節切分（chapters.py）也不傳 timeout。"""
+def test_chapter_split_uses_long_timeout():
+    """章節切分（chapters.py）也傳 timeout=_CHAPTER_SUMMARY_TIMEOUT=600。"""
     from youtube_summary import chapters
     src = inspect.getsource(chapters._default_llm_call)
-    assert "timeout=" not in src
+    assert "timeout=_CHAPTER_SUMMARY_TIMEOUT" in src, (
+        "_default_llm_call 應傳 timeout=_CHAPTER_SUMMARY_TIMEOUT，"
+        "否則長逐字稿切章會超過 180 秒逾時"
+    )

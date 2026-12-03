@@ -7,6 +7,7 @@ import re
 from typing import Callable
 
 from . import llm
+from .llm import _CHAPTER_SUMMARY_TIMEOUT
 
 
 from .errors import ChapterError
@@ -361,9 +362,19 @@ _CHAPTER_MAX_TOKENS = 10000
 
 
 def _default_llm_call(prompt: str) -> str:
-    """Real LLM call via the shared client, tuned for determinism."""
+    """Real LLM call via the shared client, tuned for determinism.
+
+    切章的輸入是整份逐字稿，148 分鐘影片約 53,000 tokens。
+    用全域預設 180 秒會逾時（實測：預估 234 秒，180 秒就失敗）。
+    與章節摘要同級——都是「長輸入 + 需要推理」的呼叫，所以用 600 秒。
+    """
     try:
-        return llm.chat(prompt, temperature=_CHAPTER_TEMPERATURE, max_tokens=_CHAPTER_MAX_TOKENS)
+        return llm.chat(
+            prompt,
+            temperature=_CHAPTER_TEMPERATURE,
+            max_tokens=_CHAPTER_MAX_TOKENS,
+            timeout=_CHAPTER_SUMMARY_TIMEOUT,
+        )
     except llm.LLMError as exc:
         raise ChapterError(str(exc)) from exc
 

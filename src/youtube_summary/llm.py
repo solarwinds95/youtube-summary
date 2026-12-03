@@ -24,7 +24,9 @@ DEFAULT_TEMPERATURE = 0.3
 DEFAULT_TIMEOUT = 180
 # 章節摘要專用（2026-12-02 使用者指示）：主模型改 Nemotron 3.5 Super VL，
 # ctx 1,048,576，實測長章節摘要會卡在 200-360 秒（MEMORY.md 已記載）。
-# 只有「匯出用的章節摘要」需要這麼長；翻譯、一句話總結、章節切分都用
+# 也供 chapters.py 的 _default_llm_call 使用：切章的輸入是整份逐字稿，
+# 148 分鐘影片約 53,000 tokens，180 秒不夠（2026-12-03 實測）。
+# 只有「匯出用的章節摘要」需要這麼長；翻譯、一句話總結都用
 # DEFAULT_TIMEOUT——那些輸入短、不會需要 10 分鐘，給 600 只會讓真卡死時
 # 多等 7 分鐘才失敗。
 _CHAPTER_SUMMARY_TIMEOUT = 600
