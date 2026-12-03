@@ -143,60 +143,117 @@ def _render_transcript(summary: dict) -> str:
 def _build_css() -> str:
     """內嵌 CSS：響應式斷點、深色模式、桌面版目錄 sticky。"""
     return """
+/* 設計變數：淺色模式。深色模式只改這一組，其餘規則全部沿用。 */
+:root {
+    --bg: #ffffff;
+    --fg: #1a1a1a;
+    --fg-muted: #5a5a5a;
+    --fg-subtle: #767676;
+    --line: #e2e2e2;
+    --line-strong: #cfcfcf;
+    --surface: #f7f7f8;
+    --surface-border: #e6e6e8;
+    --accent: #2c5aa0;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --bg: #16181c;
+        --fg: #e8e8ea;
+        --fg-muted: #a8a8ad;
+        --fg-subtle: #8b8b90;
+        --line: #2a2d33;
+        --line-strong: #3a3d44;
+        --surface: #1e2126;
+        --surface-border: #2f333a;
+        --accent: #7aa7e8;
+    }
+}
+
 /* 基礎樣式 */
-body { font-family: sans-serif; line-height: 1.6; margin: 0; padding: 1rem;
-       background: #fff; color: #1a1a1a; }
-main { max-width: 720px; margin: 0 auto; }
+body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Noto Sans TC",
+       "PingFang TC", sans-serif;
+       line-height: 1.7; margin: 0; padding: 1.5rem;
+       background: var(--bg); color: var(--fg);
+       -webkit-font-smoothing: antialiased; }
+main { max-width: 760px; margin: 0 auto; }
 article { margin: 0; }
-section { margin-bottom: 2rem; }
-h2 { font-size: 1.25rem; margin-top: 1.5rem; }
-time { font-size: 0.875rem; color: #666; }
+section { margin-bottom: 2.5rem; }
+h2 { font-size: 1.35rem; margin-top: 2rem; margin-bottom: 0.75rem;
+     color: var(--fg); letter-spacing: -0.01em; }
+h2:first-child { margin-top: 0; }
+p { margin: 0.75rem 0; }
+time { font-size: 0.875rem; color: var(--fg-subtle); font-variant-numeric: tabular-nums; }
 figure { margin: 1rem 0; text-align: center; }
-figcaption { font-size: 0.875rem; color: #666; }
-.channel { font-size: 0.875rem; color: #666; margin-bottom: 1rem; }
-.overall { font-size: 1.1rem; margin-bottom: 1.5rem; }
+figcaption { font-size: 0.875rem; color: var(--fg-subtle); }
+.channel { font-size: 0.875rem; color: var(--fg-muted); margin-bottom: 1.25rem; }
+.overall { font-size: 1.15rem; margin-bottom: 2rem; line-height: 1.75;
+           padding-left: 1rem; border-left: 3px solid var(--line-strong); }
 
 /* 響應式：手機 < 768px */
 @media (max-width: 768px) {
-    body { font-size: 16px; }
+    body { font-size: 16px; padding: 1rem; }
     article { padding: 0.5rem; }
 }
 
 /* 響應式：平板 768–1199px */
 @media (min-width: 768px) and (max-width: 1199px) {
-    main { max-width: 720px; margin: 0 auto; }
+    main { max-width: 760px; margin: 0 auto; }
 }
 
 /* 響應式：桌面 ≥ 1200px，兩欄佈局。
    body 只有 <main> 與 <nav> 兩個子元素，所以 flex 只會作用在這兩者上。 */
 @media (min-width: 1200px) {
-    body { display: flex; align-items: flex-start; }
-    main { max-width: none; flex: 2; padding-right: 2rem; order: 2; min-width: 0; }
-    nav { position: sticky; top: 1rem; flex: 0 0 250px; max-width: 250px; order: 1; }
+    body { display: flex; align-items: flex-start; gap: 2.5rem; }
+    main { max-width: none; flex: 2; order: 2; min-width: 0; }
+    nav { position: sticky; top: 1.5rem; flex: 0 0 240px; max-width: 240px; order: 1; }
 }
 
 /* 連結與列表樣式 */
-a { color: #2c5aa0; text-decoration: none; }
-a:hover { text-decoration: underline; }
-nav ul { list-style: none; padding: 0; margin: 1rem 0; }
-nav li { margin: 0.5rem 0; font-size: 1rem; }
+a { color: var(--accent); text-decoration: none; }
+a:hover, a:focus-visible { text-decoration: underline; }
+nav ul { list-style: none; padding: 0; margin: 0; }
+nav li { margin: 0.6rem 0; font-size: 0.9375rem; line-height: 1.5; }
+nav a { color: var(--fg-muted); }
+nav a:hover { color: var(--accent); }
 
-
+/* 章節 */
+section[id^="ch-"] { padding-bottom: 1.5rem; border-bottom: 1px solid var(--line); }
+section[id^="ch-"]:last-of-type { border-bottom: none; }
+section[id^="ch-"] h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
+section[id^="ch-"] h2 time { font-weight: 400; }
+.en { margin-top: 0.75rem; padding-left: 1rem; border-left: 2px solid var(--line);
+      color: var(--fg-muted); font-size: 0.9375rem; }
 
 /* 逐字稿區段 */
-#transcript { margin-top: 3rem; border-top: 2px solid #ddd; padding-top: 2rem; }
-#transcript h2 { font-size: 1.5rem; margin-bottom: 1.5rem; }
-.transcript-chapter { margin-bottom: 2rem; }
-.transcript-chapter pre { background: #f6f6f6; padding: 1rem; border-radius: 4px;
-                          white-space: pre-wrap; font-size: 0.9rem; line-height: 1.6; }
-.transcript-chapter time { font-size: 0.85rem; color: #666; margin-left: 0.5rem; }
-
-/* 深色模式 */
-@media (prefers-color-scheme: dark) {
-    body { background: #1a1a1a; color: #eee; }
-    h2 { color: #fff; }
-    time { color: #aaa; }
+#transcript { margin-top: 3rem; padding-top: 2.5rem; border-top: 1px solid var(--line-strong); }
+#transcript h2 { font-size: 1.4rem; margin-bottom: 2rem; }
+.transcript-chapter { margin-bottom: 2.5rem; }
+.transcript-chapter:last-child { margin-bottom: 0; }
+.transcript-chapter h3 { font-size: 1rem; font-weight: 600; margin: 0 0 0.5rem 0;
+                         color: var(--fg); display: flex; flex-wrap: wrap;
+                         align-items: baseline; gap: 0.5rem; }
+.transcript-chapter time { margin-left: 0; font-weight: 400; }
+.transcript-chapter pre {
+    background: var(--surface);
+    color: var(--fg);
+    border: 1px solid var(--surface-border);
+    padding: 1rem 1.25rem;
+    border-radius: 6px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, monospace;
+    font-size: 0.875rem;
+    line-height: 1.75;
+    margin: 0;
+    overflow-x: auto;
 }
+
+/* 深色模式下 pre 的對比度：底色已由 --surface 控制，這裡不再覆寫 */
+@media (prefers-color-scheme: dark) {
+    .transcript-chapter pre { box-shadow: inset 0 0 0 1px rgba(255,255,255,0.02); }
+}
+
 """
 
 
