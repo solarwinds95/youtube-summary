@@ -549,3 +549,68 @@ def test_split_chapters_short_video_unchanged(monkeypatch):
     C.split_chapters({"title": "T", "chapters": ""}, short, lambda p: "")
     assert seen.get("single") is True, "短影片必須走單次"
     assert seen.get("segmented") is None, "短影片不該走分段"
+
+
+def test_segment_topic_split_text_timed_uses_absolute_time(monkeypatch):
+    """分段合併後，text_timed 的時間戳必須是影片的絕對秒數。
+
+    這是 2026-12-04 抓到的真 bug：_topic_split 內部用平移後的 segs 產生
+    text_timed，時間戳從 0 起算。第二段以後的摘要 prompt 會告訴模型
+    「每句前面標了它在影片中的時間」，用相對時間會讓所有時間引用偏掉。
+
+    守的突變：拿掉 text_timed=_timed_text(segs) 那行（沿用 ch 的舊值）
+    → 這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    def fake_topic(transcript, n, llm_call):
+        # 回一章，涵蓋整段；故意讓 text_timed 用平移後的時間（模擬原行為）
+        return [{
+            "index": 0, "title": "A",
+            "start": transcript[0]["start"],
+            "end": transcript[-1]["end"],
+            "text": "", "text_timed": "[00:00:00] 錯誤的相對時間",
+            "source": "topic",
+        }]
+
+    monkeypatch.setattr(C, "_topic_split", fake_topic)
+
+    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 3 段
+    merged = C._segment_topic_split(segs, lambda p: "")
+
+    # 第二段（offset 約 1800 秒）的章節，時間戳必須落在 00:30:xx 附近
+    second = merged[1]
+    assert "[00:30:" in second["text_timed"], (
+        f"第二段的 text_timed 必須是絕對時間（00:30:xx），實際 {second['text_timed'][:60]!r}"
+    )
+    assert "錯誤的相對時間" != second["text_timed"], "不可沿用 _topic_split 的相對時間"
+
+
+def test_segment_topic_split_keeps_every_segment(monkeypatch):
+    """合併後各章 text 的總和必須等於原逐字稿（不漏字）。
+
+    守的突變：segs 篩選條件寫錯（<= 寫成 < 之類）→ 邊界那一句會掉。
+    """
+    from youtube_summary import chapters as C
+
+    calls = {"n": 0}
+
+    def fake_topic(transcript, n, llm_call):
+        calls["n"] += 1
+        # 每段切成 2 章，各半
+        mid = len(transcript) // 2
+        return [
+            {"index": 0, "title": "A", "start": transcript[0]["start"],
+             "end": transcript[mid]["start"], "text": "", "source": "topic"},
+            {"index": 1, "title": "B", "start": transcript[mid]["start"],
+             "end": transcript[-1]["end"], "text": "", "source": "topic"},
+        ]
+
+    monkeypatch.setattr(C, "_topic_split", fake_topic)
+
+    segs = _make_segments(5400, seg_sec=5.0)
+    merged = C._segment_topic_split(segs, lambda p: "")
+
+    joined = "".join(c["text"] for c in merged)
+    expected = "".join(s["text"] for s in segs)
+    assert joined == expected, f"合併後字數不符（{len(joined)} vs {len(expected)}）"

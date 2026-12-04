@@ -416,3 +416,47 @@ def test_chat_json_error_does_not_retry(monkeypatch):
         chat("測試")
 
     assert len(calls) == 1, f"非 JSON 不該重試，但呼叫了 {len(calls)} 次"
+
+
+# ── 硬性讀取逾時（2026-12-04）────────────────────────────────
+
+
+def test_read_with_deadline_raises_when_body_never_ends(monkeypatch):
+    """伺服器一直吐資料但永不結束 → 超過 timeout 要拋，不能無限拖。
+
+    這是 2026-12-04 的實際事故：xSzizG0_LRY 跑 80 分鐘、CPU 0%、
+    連線 ESTABLISHED、模型 state=loaded 沒在算。urlopen(timeout=) 沒觸發，
+    因為每次 socket 操作都在 timeout 內完成。
+
+    守的突變：拿掉 deadline 檢查 → 這個測試會一直跑到外部 timeout。
+    所以這裡把回傳內容設成「每塊都不同」，避免被 mock 偵測分支影響。
+    """
+    from youtube_summary import llm
+
+    class EndlessResp:
+        def __init__(self):
+            self.n = 0
+
+        def read(self, size=-1):
+            self.n += 1
+            return f"chunk{self.n}".encode()
+
+    with pytest.raises(TimeoutError, match="讀取回應超過"):
+        llm._read_with_deadline(EndlessResp(), timeout=0.05)
+
+
+def test_read_with_deadline_normal_body(monkeypatch):
+    """正常 body 一次讀完就停，不誤觸逾時。"""
+    from youtube_summary import llm
+
+    class OnceResp:
+        def __init__(self):
+            self.done = False
+
+        def read(self, size=-1):
+            if self.done:
+                return b""
+            self.done = True
+            return b'{"ok": true}'
+
+    assert llm._read_with_deadline(OnceResp(), timeout=5) == '{"ok": true}'

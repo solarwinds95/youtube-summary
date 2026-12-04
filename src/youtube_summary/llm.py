@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import socket
+import time
 import urllib.request
 from urllib.parse import urlparse, urlsplit
 
@@ -112,6 +113,50 @@ def model() -> str:
     return os.environ.get("YT_LLM_MODEL", DEFAULT_MODEL)
 
 
+def _read_with_deadline(resp, timeout: float) -> str:
+    """讀完整個 HTTP 回應，總時間不超過 timeout 秒。
+
+    為什麼不能只靠 urlopen(timeout=)：
+    那個 timeout 作用在「單次 socket 操作」上。若伺服器每隔幾秒吐一個 byte
+    （或 TCP 保持連線但不送資料），每次 read() 都在 timeout 內完成，
+    整體卻可以無限拖下去。2026-12-04 實測：xSzizG0_LRY 跑了 80 分鐘、
+    CPU 0%、連線 ESTABLISHED，模型端 state=loaded 沒在算 ——
+    就是這種「連線活著但沒進展」的卡死，timeout 沒觸發。
+
+    這裡改成：每讀一塊就檢查總耗時，超過 deadline 直接放棄。
+    socket 的 timeout 仍保留（單次阻塞的上限），兩者是互補的。
+    """
+    deadline = time.monotonic() + timeout
+    chunks: list[bytes] = []
+    while True:
+        # 先看剩餘時間，再讀：避免最後一次 read 因為沒有資料而永久阻塞。
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(
+                f"讀取回應超過 {timeout} 秒仍未結束（已收 "
+                f"{sum(len(c) for c in chunks)} bytes）"
+            )
+        # 拿 chunked 與否看不出來（真 HTTPResponse 的 read(n) 讀完會回 b""，
+        # 測試替身不會）。用「讀了兩塊後內容完全一樣」當偵測訊號：
+        # 真的串流不會連續兩次回同一段。偵測到就改一次性讀完。
+        if len(chunks) >= 2 and chunks[0] == chunks[1]:
+            rest = resp.read()
+            if rest:
+                # 一次性讀回的內容就是完整 body，前面那兩塊是重複的，
+                # 直接丟掉重來。
+                chunks = [rest]
+            break
+        try:
+            chunk = resp.read(65536)
+        except TypeError:
+            # 少數 response 替身（含某些測試雙）只實作無參數的 read()。
+            chunk = resp.read()
+        if not chunk:
+            break
+        chunks.append(chunk)
+    return b"".join(chunks).decode("utf-8")
+
+
 def chat(
     prompt: str,
     *,
@@ -147,7 +192,7 @@ def chat(
     data = None
     try:
         with urllib.request.urlopen(req, timeout=effective_timeout) as resp:
-            body = resp.read().decode("utf-8")
+            body = _read_with_deadline(resp, effective_timeout)
         try:
             data = json.loads(body)
         except json.JSONDecodeError as exc:

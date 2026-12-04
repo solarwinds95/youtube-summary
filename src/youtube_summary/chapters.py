@@ -356,6 +356,10 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 _SEGMENT_TARGET_SEC = 1800.0    # 30 分鐘
 # 最後一段若短於這個秒數，併回前一段 —— 否則會產出一個只有幾十秒的碎章節。
 _SEGMENT_MIN_TAIL_SEC = 60.0
+# 合併後總章數上限。分段各自估章節數時，148 分鐘 × 5 段會算出 29 章
+# （2026-12-04 實測）。29 章對讀者太細，每章摘要很短、整體結構鬆散。
+# 短影片路徑的上限本來就是 12（_max_chapter_suggestion），這裡對齊它。
+_MAX_TOTAL_CHAPTERS = 12
 
 
 def _split_transcript_by_duration(transcript: list[dict],
@@ -426,7 +430,6 @@ def _segment_topic_split(transcript: list[dict],
         return _topic_split(transcript, n, llm_call)
 
     merged: list[dict] = []
-    cursor = 0          # parts 在整份 transcript 裡的起點索引
     for part in parts:
         offset = part[0]["start"]
         local = _widen_offsets(part, offset)
@@ -434,15 +437,64 @@ def _segment_topic_split(transcript: list[dict],
         n = _estimate_n(duration, len(local))
         chapter_parts = _topic_split(local, n, llm_call)
         for ch in chapter_parts:
+            start_abs = ch["start"] + offset
+            end_abs = ch["end"] + offset
+            # text_timed 必須用「絕對時間」重建（2026-12-04）。
+            # _topic_split 內部是拿平移後的 segs 產生 text_timed，時間戳從 0
+            # 起算；摘要 prompt 會告訴模型「每句前面標了它在影片中的時間」，
+            # 用相對時間會讓第二段以後的所有時間引用偏掉，讀者回查影片就
+            # 對不上。這裡改用原始 transcript 重新產生一次。
+            segs = [s for s in part if start_abs <= s["start"] < end_abs]
+            if not segs and part:
+                segs = part       # 邊界情況：整段都算這一章
             merged.append(dict(
                 ch,
-                start=ch["start"] + offset,
-                end=ch["end"] + offset,
+                start=start_abs,
+                end=end_abs,
+                text="".join(t["text"] for t in segs),
+                text_timed=_timed_text(segs),
                 index=len(merged),
             ))
-        cursor += len(part)
 
+    # 總章數上限：超過就均勻合併相鄰章節（保留開頭與結尾的段落完整性）。
+    if len(merged) > _MAX_TOTAL_CHAPTERS:
+        merged = _merge_to_limit(merged, _MAX_TOTAL_CHAPTERS)
     return merged
+
+
+def _merge_to_limit(chapters: list[dict], limit: int) -> list[dict]:
+    """把相鄰章節均勻合併到 limit 個。
+
+    不是砍掉多餘的（那會丟內容），是把相鄰幾章併成一章：
+    每組大小頂多差 1，合併後保留第一組的 title、時間範圍取全組。
+
+    合併後的 text 是各組串接，text_timed 也是串接 —— 兩者都來自同一批
+    segments，串起來仍是完整且不重疊的逐字稿。
+    """
+    total = len(chapters)
+    if limit <= 0 or total <= limit:
+        return chapters
+
+    base = total // limit
+    extra = total % limit
+
+    out: list[dict] = []
+    idx = 0
+    for i in range(limit):
+        size = base + (1 if i < extra else 0)
+        group = chapters[idx:idx + size]
+        idx += size
+        if not group:
+            continue
+        out.append(dict(
+            group[0],
+            start=group[0]["start"],
+            end=group[-1]["end"],
+            text="".join(c.get("text", "") for c in group),
+            text_timed="".join(c.get("text_timed", "") for c in group),
+            index=len(out),
+        ))
+    return out
 
 
 # ── default LLM call (real HTTP) ─────────────────────────────────
