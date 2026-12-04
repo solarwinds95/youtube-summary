@@ -37,10 +37,10 @@ DEFAULT_BASE_URL = "http://192.168.88.3:1234"
 DEFAULT_MODEL = "qwen3.6-35b-a3b"
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
-# 全域預設。實際情況（2026-12-04 查核）：cli.py 呼叫 summarize_all() 不傳
-# llm_call，所以 summarize_all 內建的那個 600 秒 partial 會一路傳給章節摘要、
-# 翻譯（_translate_en）與一句話總結（summarize_overall）—— 三者都是 600 秒，
-# DEFAULT_TIMEOUT 只影響沒有經過 summarize_all 的呼叫。
+# 全域預設。實際生效範圍（2026-12-04 查核）：cli.py 呼叫 summarize_all()
+# 不傳 llm_call，所以 summarize_all 內建的那個 180 秒 partial 只傳給翻譯
+# （_translate_en）；章節摘要與一句話總結拿的是 600 秒的另一個 partial。
+# DEFAULT_TIMEOUT 另外也影響沒有經過 summarize_all 的呼叫。
 # 沿革：原本 60s 在大章節上不夠；120s 仍貼近延遲尾部；2026-12-02 起改 180s
 # 並把章節摘要拆出去給 _CHAPTER_SUMMARY_TIMEOUT，兩者分級。
 DEFAULT_TIMEOUT = 180
@@ -49,9 +49,11 @@ DEFAULT_TIMEOUT = 180
 # 也供 chapters.py 的 _default_llm_call 使用：切章現在是分段送（一段最多
 # 20 分鐘 ≈ 10,100 token），實測 60-75 秒，600 秒有充裕餘裕。
 #
-# 實際生效範圍比「章節摘要」大：cli.py 呼叫 summarize_all() 時不傳 llm_call，
-# summarize_all 內建的那個 partial 會一路傳給章節摘要、翻譯與一句話總結。
-# 翻譯與一句話總結因此也是 600 秒，不是 DEFAULT_TIMEOUT（見上方說明）。
+# 實際生效範圍（2026-12-04 使用者裁定 A）：
+#   章節摘要 → 600 秒（要寫 360-2,340 字正文）
+#   一句話總結 → 600 秒（輸入是全部章節摘要的串接，7 章 16,458 字、
+#                        15 章 35,216 字，是第二長的 prompt）
+#   翻譯 → 180 秒（輸入是單章摘要，1,000-2,300 字，最短的那個）
 _CHAPTER_SUMMARY_TIMEOUT = 600
 
 # 模型端點白名單：只比對 host，不比對 port（使用者裁定，2026-11-30）。
@@ -224,6 +226,33 @@ def _read_with_deadline(resp, timeout: float) -> str:
             break
         chunks.append(chunk)
     return b"".join(chunks).decode("utf-8")
+
+
+def summary_call(max_tokens: int):
+    """章節摘要專用：長 timeout、指定 max_tokens 的 llm_call。
+
+    2026-12-04 只給章節摘要用。翻譯與一句話總結改回 DEFAULT_TIMEOUT。
+    """
+    import functools
+
+    return functools.partial(
+        chat, max_tokens=max_tokens, timeout=_CHAPTER_SUMMARY_TIMEOUT
+    )
+
+
+def short_call(max_tokens: int):
+    """翻譯、一句話總結用：明確綁 DEFAULT_TIMEOUT（180 秒）。
+
+    只給翻譯用。翻譯的輸入是單章中文摘要（實測 360-2,340 字），是全部
+    LLM 呼叫裡最短的一個；給 600 秒只會在真卡死時多等 7 分鐘才失敗。
+    （一句話總結不用這個：它吃全部章節摘要的串接，N=15 時已達 35,216 字。）
+
+    這裡把 DEFAULT_TIMEOUT 顯式傳給 chat，而不是留 None 讓 chat 自己決定：
+    留 None 的話，測試拿到的是 None 而不是真實生效值，看不出實際用幾秒。
+    """
+    import functools
+
+    return functools.partial(chat, max_tokens=max_tokens, timeout=DEFAULT_TIMEOUT)
 
 
 def chat(

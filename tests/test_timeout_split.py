@@ -40,9 +40,10 @@ def test_others_use_default(fn_name):
 
     守 M3：函式內部自己寫死 600 會蓋掉呼叫端的選擇。
 
-    實際值視呼叫路徑：CLI 走 summarize_all，它建的是 600 秒 partial
-    （cli.py 不傳 llm_call），所以這兩個在 CLI 路徑上也是 600 秒；
-    直接呼叫 summarize_overall() 才會落到 DEFAULT_TIMEOUT=180。
+    實際值視呼叫路徑（2026-12-04 使用者裁定 A）：
+      summarize_overall → CLI 走 summarize_all，拿到 600 秒（輸入是全部
+        章節摘要的串接，15 章已達 35,216 字）
+      add_english → 目前 production 無呼叫者；單獨呼叫時落到 DEFAULT_TIMEOUT=180
     """
     src = inspect.getsource(getattr(summarize, fn_name))
     assert "timeout=" not in src, (

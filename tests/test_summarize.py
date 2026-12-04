@@ -435,10 +435,10 @@ def test_summarize_all_passes_chapter_timeout(monkeypatch):
 
     守的突變：把 timeout=_CHAPTER_SUMMARY_TIMEOUT 拿掉 → 這條紅。
     """
-    captured = {}
+    captured = []
 
     def fake_chat(prompt, *, max_tokens=None, temperature=None, timeout=None):
-        captured["timeout"] = timeout
+        captured.append({"timeout": timeout, "prompt_head": prompt[:30]})
         return '{"summary": "章節摘要"}'
 
     monkeypatch.setattr("youtube_summary.llm.chat", fake_chat)
@@ -449,8 +449,15 @@ def test_summarize_all_passes_chapter_timeout(monkeypatch):
                  "text": "內容", "text_timed": "[00:00:00] 內容", "source": "official"}]
     summarize_all(chapters, {"title": "T"}, "zh-TW")
 
-    assert captured.get("timeout") == _CHAPTER_SUMMARY_TIMEOUT, (
-        f"章節摘要必須用 _CHAPTER_SUMMARY_TIMEOUT，實際 {captured.get('timeout')}"
+    # 2026-12-04 使用者裁定 A：章節摘要與整體總結都是 600 秒，只有翻譯是 180。
+    # 整體總結的輸入是全部章節摘要的串接（7 章 16,458 字、15 章 35,216 字），
+    # 是第二長的 prompt，不能給 180。
+    assert len(captured) >= 2, f"應有章節摘要 + 整體總結兩次呼叫，實際 {len(captured)}"
+    assert captured[0]["timeout"] == _CHAPTER_SUMMARY_TIMEOUT, (
+        f"章節摘要必須用 {_CHAPTER_SUMMARY_TIMEOUT} 秒，實際 {captured[0]['timeout']}"
+    )
+    assert captured[-1]["timeout"] == _CHAPTER_SUMMARY_TIMEOUT, (
+        f"整體總結必須用 {_CHAPTER_SUMMARY_TIMEOUT} 秒，實際 {captured[-1]['timeout']}"
     )
 
 
@@ -626,3 +633,39 @@ def test_summarize_chapter_omits_title_echo():
     assert "章節標題為" not in out["zh"]
     assert "整體語氣" not in out["zh"]
 
+
+
+def test_translation_uses_short_timeout(monkeypatch):
+    """翻譯用 180 秒，不是章節摘要的 600 秒。
+
+    2026-12-04 使用者定案：「只有章節摘要用 600 秒，其他不用」。
+    翻譯的輸入是剛產出的中文摘要（約 1,000-2,300 字），比原逐字稿短，
+    給 600 秒只會在真卡死時多等 7 分鐘。
+
+    守的突變：把 summarize_all 傳給 summarize_chapter 的 short_call 改回 long_call
+    → 這條紅。
+    """
+    captured = []
+
+    def fake_chat(prompt, *, max_tokens=None, temperature=None, timeout=None):
+        captured.append(timeout)
+        if "譯成英文" in prompt or "English" in prompt[:200]:
+            return "English translation only."
+        if "各章節摘要" in prompt:
+            return "整體總結。"
+        return '{"summary": "這是中文摘要內容"}'
+
+    monkeypatch.setattr("youtube_summary.llm.chat", fake_chat)
+
+    from youtube_summary.summarize import _CHAPTER_SUMMARY_TIMEOUT, summarize_all
+
+    ch = {"index": 0, "title": "T", "start": 0, "end": 10,
+          "text": "Inhalt", "text_timed": "[00:00:00] Inhalt", "source": "official"}
+    summarize_all([dict(ch)], {"title": "T"}, "de")
+
+    assert len(captured) == 3, f"應為摘要/翻譯/總結三次，實際 {len(captured)}"
+    assert captured[0] == _CHAPTER_SUMMARY_TIMEOUT, "章節摘要應 600 秒"
+    assert captured[1] == 180, f"翻譯應 180 秒，實際 {captured[1]}"
+    assert captured[2] == _CHAPTER_SUMMARY_TIMEOUT, (
+        f"整體總結應 600 秒，實際 {captured[2]}"
+    )

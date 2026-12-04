@@ -313,11 +313,16 @@ def _translate_en(zh_summary: str, llm_call: Callable[[str], str]) -> str:
 
 
 def summarize_chapter(chapter: dict, lang: str,
-                      llm_call: Callable[[str], str] | None = None) -> dict:
+                      llm_call: Callable[[str], str] | None = None,
+                      translate_call: Callable[[str], str] | None = None) -> dict:
     """產出單章中文摘要；非中文原片同時產出英文。
 
     回傳章節資料副本，含 zh 與 en 欄位。
     中文原片：en 為 None；其他語言（英文、日、德…）：zh + en 都有。
+
+    translate_call 是翻譯專用（2026-12-04 加入）。翻譯的輸入是剛產出的
+    中文摘要（約 1,000-2,300 字），比原逐字稿短得多，不需要 600 秒；
+    分開傳才能讓它用 DEFAULT_TIMEOUT。沒傳就沿用 llm_call。
     """
     if llm_call is None:
         llm_call = functools.partial(
@@ -325,6 +330,8 @@ def summarize_chapter(chapter: dict, lang: str,
             max_tokens=_SUMMARIZE_MAX_TOKENS,
             timeout=_CHAPTER_SUMMARY_TIMEOUT,
         )
+    if translate_call is None:
+        translate_call = llm_call
 
     want_english = not is_chinese_lang(lang)
     prompt = _build_chapter_prompt(chapter, lang)
@@ -337,7 +344,7 @@ def summarize_chapter(chapter: dict, lang: str,
     result["en"] = None
 
     if want_english:
-        en = _translate_en(result["zh"], llm_call)
+        en = _translate_en(result["zh"], translate_call)
         result["en"] = en
 
     return result
@@ -425,16 +432,27 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
     # 內部那段「llm_call is None 才建 600 秒 partial」的分支根本走不到。
     # 真實症狀：7 章影片跑到第 4 章 180 秒逾時，整支失敗；而直接呼叫
     # llm.chat(timeout=600) 的診斷腳本 7/7 成功 —— 差別就在這裡。
+    # 兩個不同的 timeout（2026-12-04 使用者裁定 A）：
+    #   章節摘要、一句話總結 → 600 秒
+    #   翻譯 → 180 秒
+    #
+    # 為什麼總結也算長：_build_overall_prompt 無截斷地串接全部章節摘要。
+    # 實測每章摘要約 2,340 字，7 章 16,458 字、15 章 35,216 字；
+    # 18 章的影片會更多。它的輸入是第二長的，只比單章逐字稿短。
+    # 翻譯不同：輸入是單章摘要（1,000-2,300 字），是最短的那個。
     if llm_call is None:
-        llm_call = functools.partial(
-            llm.chat,
-            max_tokens=_SUMMARIZE_MAX_TOKENS,
-            timeout=_CHAPTER_SUMMARY_TIMEOUT,
-        )
+        long_call = llm.summary_call(_SUMMARIZE_MAX_TOKENS)
+        short_call = llm.short_call(_SUMMARIZE_MAX_TOKENS)
+    else:
+        # 呼叫端指定了就全部透傳，尊重外部選擇。
+        long_call = llm_call
+        short_call = llm_call
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
-            executor.submit(summarize_chapter, c, lang, llm_call): i
+            executor.submit(
+                summarize_chapter, c, lang, long_call, short_call
+            ): i
             for i, c in enumerate(chapters)
         }
         indexed: dict[int, dict] = {}
@@ -448,6 +466,6 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
             _progress.note(f"章節 {done_count}/{len(chapters)} 完成")
 
     summarized = [indexed[i] for i in range(len(chapters))]
-    overall = summarize_overall(summarized, meta, llm_call)
+    overall = summarize_overall(summarized, meta, long_call)
 
     return summarized, overall
