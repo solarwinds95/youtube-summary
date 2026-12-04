@@ -769,10 +769,24 @@ def test_even_split_has_text_timed():
     chapters = _even_split(segs, 3)
 
     assert len(chapters) == 3
-    for c in chapters:
-        assert c.get("text_timed"), f"章節 {c['title']} 缺 text_timed"
-        assert c["text_timed"].startswith("["), "text_timed 應以時間戳開頭"
-        assert c["text_timed"].count("[") == c["text_timed"].count("]"), "時間戳括號要配對"
+
+    # 逐字比對：每章的 text_timed 必須等於「該章自己的 segments」逐句加時間戳。
+    # 只驗「有欄位、以 [ 開頭、括號配對」是不夠的 —— 第五輪盲審用三個突變
+    # 證明那種寬鬆斷言全綠：每章塞整份逐字稿、少第一句、時間戳改用 end。
+    # 這行斷言讓那三個突變都變紅。
+    from youtube_summary.chapters import _fmt_hms
+
+    per = len(segs) // 3
+    for k, c in enumerate(chapters):
+        expected = "".join(
+            f"[{_fmt_hms(seg['start'])}] {seg['text']}"
+            for seg in segs[k * per:(k + 1) * per]
+        )
+        assert c["text_timed"] == expected, (
+            f"章節 {k} 的 text_timed 與預期不符\n"
+            f"  預期前 80 字: {expected[:80]!r}\n"
+            f"  實際前 80 字: {c['text_timed'][:80]!r}"
+        )
 
 
 def test_topic_split_fallback_when_first_cue_shares_start_time():
