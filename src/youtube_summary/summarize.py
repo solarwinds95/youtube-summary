@@ -14,11 +14,31 @@ from . import llm
 from .errors import SummaryError
 from .llm import _CHAPTER_SUMMARY_TIMEOUT
 from .render_common import is_chinese_lang, strip_fence
-# Nemotron 是推理模型，思考也算進 max_tokens。章節摘要、翻譯、
-# 一句話總結的 prompt 都比下面 DEFAULT_MAX_TOKENS 能容納的長，
-# 尤其是中翻英（整章中文摘要翻成英文）。
-# 4000 實測會在 finish_reason=length 被截斷成空 content。
-_SUMMARIZE_MAX_TOKENS = 10000
+# 章節摘要、翻譯、一句話總結的 prompt 都比 llm.DEFAULT_MAX_TOKENS（4000）
+# 能容納的長，尤其是中翻英（整章中文摘要翻成英文）。
+# 推理模型的思考也計入 max_tokens，4000 實測會在 finish_reason=length
+# 被截斷成空 content。這是本檔專用的預算，不影響 llm 的全域預設。
+# 2026-12-04 使用者定案：10,000 → 24,000。
+#
+# 依據是 completion_tokens（不是字元）的實測分布。qwen3.6-35b-a3b 跑
+# sYdN4b14rHU 的 18 章，每章 completion_tokens：
+#   3,453 / 4,456 / 4,688 / 4,699 / 4,794 / 5,109 / 5,249 / 5,884 /
+#   6,076 / 6,208 / 6,449 / 6,742 / 6,819 / 6,843 / 7,087 / 7,455 /
+#   8,900 / 10,000（最後一個剛好打到舊上限，內容被截斷但仍有輸出）
+# 總和 110,911，平均 6,162，最高 10,000（被截斷）。
+#
+# 同一份 prompt 三次跑出 6,322 / 8,900 / 打到上限（溫度 0.3 仍隨機）。
+# 10,000 會隨機不夠用 —— 診斷 18/18 全過是運氣好，CLI 端到端第 3 章就炸了。
+#
+# 24,000 的依據（經驗值，不是公式推導）：
+#   這 18 章的觀測最高是 10,000 —— 那是撞到當時上限被截斷的值，真實需求更高。
+#   同一份 prompt 另兩次跑出 6,322 與 8,900，變動幅度接近 2 倍。
+#   24,000 取舊上限 10,000 的 2.4 倍，用來吸收這個波動，不是從某個「正確值」
+#   推導出來的；
+#   上限仍遠低於模型登記的 maxTokens 81,920（ctx 262,144）。
+# 這是「給模型真實需要的思考空間」，不是無條件放大；若日後仍偶發空 content，
+# 該查的是提示詞讓模型多想什麼，不是再往上加。
+_SUMMARIZE_MAX_TOKENS = 24000
 
 # 「[hh:mm:ss] 」→ 只取時間部分。容忍前後空白與缺秒的形式（LLM 偶爾回 mm:ss）。
 _TIMESTAMP_RE = re.compile(r"^\s*(?:(\d{1,2}):)?(\d{1,2}):(\d{1,2})\s*$")
@@ -395,8 +415,10 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
     600 秒配額，但實際分到的算力減半；章節一長就撞逾時。序列雖然慢 18 分鐘，
     但可預測、一定跑得完。
 
-    LM Studio 的 parallel 仍設 2（另一顆常駐模型也需要），但這裡只發一個
-    請求，兩個 slot 不會被本程式同時佔用。
+    LM Studio 的 parallel 目前設 3（ctx_align.sh 的 TARGET_PARALLEL），但這裡
+    只發一個請求；其餘 slot 留給 OpenClaw 對同一個 qwen3.6 的其他呼叫
+    （主對話、dreaming）。utility / decision / image 走的是另一顆
+    qwen3-vl-8b-instruct，有它自己的 slot。
     """
     # timeout 必須在這裡給（2026-12-03 修）。原本只傳 max_tokens，於是
     # 往下傳的 llm_call 永遠用 llm.DEFAULT_TIMEOUT（180 秒）；summarize_chapter

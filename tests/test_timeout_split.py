@@ -36,7 +36,14 @@ def test_chapter_summary_uses_600():
 
 @pytest.mark.parametrize("fn_name", ["summarize_overall", "add_english"])
 def test_others_use_default(fn_name):
-    """其他 LLM 呼叫不傳 timeout，用 180。守 M3：全部給 600 會拖慢失敗回報。"""
+    """這兩個函式本身不傳 timeout，沿用呼叫端建的 partial。
+
+    守 M3：函式內部自己寫死 600 會蓋掉呼叫端的選擇。
+
+    實際值視呼叫路徑：CLI 走 summarize_all，它建的是 600 秒 partial
+    （cli.py 不傳 llm_call），所以這兩個在 CLI 路徑上也是 600 秒；
+    直接呼叫 summarize_overall() 才會落到 DEFAULT_TIMEOUT=180。
+    """
     src = inspect.getsource(getattr(summarize, fn_name))
     assert "timeout=" not in src, (
         f"{fn_name} 不該自己傳 timeout，應沿用 DEFAULT_TIMEOUT"

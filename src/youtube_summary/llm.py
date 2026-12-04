@@ -15,22 +15,43 @@ from .errors import LLMError
 
 
 DEFAULT_BASE_URL = "http://192.168.88.3:1234"
-DEFAULT_MODEL = "nvidia-nemotron-3.5-super-vl-120b-a12b-mlx"
+# 2026-12-04 使用者定案：改用 qwen3.6-35b-a3b。
+#
+# 同一支 99 分鐘影片（sYdN4b14rHU）、相同 18 章、相同 prompt、序列執行的
+# 直接對照（數字是 completion_tokens，不是字元）：
+#
+#   Nemotron 3.5 VL 120B：9 章內掛 2 章（第 4、8 章 content 為空），
+#     9 章共 2,415 秒。失敗原因是 reasoning 把 max_tokens 吃光。
+#   Qwen3.6-35B-A3B：18/18 全成功，18 章共 1,620 秒（平均 90 秒/章）。
+#     completion_tokens 3,453-10,000，平均 6,162；
+#     第 11 章剛好打到 10,000 上限仍產出內容，但那是運氣。
+#
+# 舊記載「Qwen 慢 11 倍」出自 2026-12-03 的並行測試（par=4、worker=2/4）。
+# 那次 Nemotron 三次全成功（27/28.5/29 秒），Qwen 才是不穩的一方；
+# 但那是 4 章小規模 + 並行的組合，與本節的 18 章序列對照不是同一回事。
+# 序列執行才是這個 pipeline 的實際形狀（max_workers=1）。
+#
+# 注意 id：LM Studio 實際暴露的是 `qwen3.6-35b-a3b`，
+# 不是 OpenClaw 登記表裡的 `qwen3.6-35b-a3b-mlx@4bit`（後者送出去會
+# model_not_found，JIT 已關）。
+DEFAULT_MODEL = "qwen3.6-35b-a3b"
 DEFAULT_MAX_TOKENS = 4000
 DEFAULT_TEMPERATURE = 0.3
-# 120s：實測單次摘要呼叫 8-11s，但長逐字稿（大章節、大量 token）會明顯更久。
-# 原本 60s 在大章節上不夠，曾造成整個 pipeline 失敗。
-# 180s：同一模型、相近 prompt 規模下，實測延遲在 10-119s 之間摆动。
-# 120s 太貼近延遲分布的尾部，執行中會直接失敗。
-# 180s（2026-12-02 起分兩級，見下）
+# 全域預設。實際情況（2026-12-04 查核）：cli.py 呼叫 summarize_all() 不傳
+# llm_call，所以 summarize_all 內建的那個 600 秒 partial 會一路傳給章節摘要、
+# 翻譯（_translate_en）與一句話總結（summarize_overall）—— 三者都是 600 秒，
+# DEFAULT_TIMEOUT 只影響沒有經過 summarize_all 的呼叫。
+# 沿革：原本 60s 在大章節上不夠；120s 仍貼近延遲尾部；2026-12-02 起改 180s
+# 並把章節摘要拆出去給 _CHAPTER_SUMMARY_TIMEOUT，兩者分級。
 DEFAULT_TIMEOUT = 180
-# 章節摘要專用（2026-12-02 使用者指示）：主模型改 Nemotron 3.5 Super VL，
-# ctx 1,048,576，實測長章節摘要會卡在 200-360 秒（MEMORY.md 已記載）。
-# 也供 chapters.py 的 _default_llm_call 使用：切章的輸入是整份逐字稿，
-# 148 分鐘影片約 53,000 tokens，180 秒不夠（2026-12-03 實測）。
-# 只有「匯出用的章節摘要」需要這麼長；翻譯、一句話總結都用
-# DEFAULT_TIMEOUT——那些輸入短、不會需要 10 分鐘，給 600 只會讓真卡死時
-# 多等 7 分鐘才失敗。
+# 章節摘要專用（2026-12-02 起分兩級）。實測單章正文約 360-2,340 字
+# （qwen3.6-35b-a3b，2026-12-04），耗時 60-150 秒，給 180 秒會貼近尾部。
+# 也供 chapters.py 的 _default_llm_call 使用：切章現在是分段送（一段最多
+# 20 分鐘 ≈ 10,100 token），實測 60-75 秒，600 秒有充裕餘裕。
+#
+# 實際生效範圍比「章節摘要」大：cli.py 呼叫 summarize_all() 時不傳 llm_call，
+# summarize_all 內建的那個 partial 會一路傳給章節摘要、翻譯與一句話總結。
+# 翻譯與一句話總結因此也是 600 秒，不是 DEFAULT_TIMEOUT（見上方說明）。
 _CHAPTER_SUMMARY_TIMEOUT = 600
 
 # 模型端點白名單：只比對 host，不比對 port（使用者裁定，2026-11-30）。

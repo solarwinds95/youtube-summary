@@ -13,3 +13,8 @@ mutants/
 dist/
 build/
 *.egg-info/
+
+# 測試跑出來的成品（2026-12-04）。實際產出在
+# /Volumes/Mini_4TB/ai_workspace/youtube_summary/output/，
+# repo 內這個 output/ 是早期測試留下的殘留，不該進版控。
+output/

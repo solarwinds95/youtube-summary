@@ -406,7 +406,8 @@ def _make_segments(total_sec, seg_sec=5.0):
 def test_split_transcript_by_duration_cuts_after_crossing_threshold():
     """邊界落在「讓累積時長超過門檻的那一段結束處」。
 
-    148 分鐘、每句 5 秒 → 應切成 5 段（4×1800 + 1700）。
+    148 分鐘（8,901 秒）、每句 5 秒 → 應切成 8 段（7×1200 + 501 秒）。
+    （2026-12-04 分段門檻從 30 分鐘降到 20 分鐘，段數從 5 變 8。）
     守的突變：把比較改成 >= 或固定秒數硬切 → 段數或長度會變。
     """
     from youtube_summary.chapters import _split_transcript_by_duration
@@ -485,7 +486,7 @@ def test_segment_topic_split_merges_with_absolute_time(monkeypatch):
 
     monkeypatch.setattr(C, "_topic_split", fake_topic)
 
-    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 5400/1200 = 5 段
+    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 ÷ 1200 = 4.5 → 5 段
     merged = C._segment_topic_split(segs, lambda p: "")
 
     assert len(calls) == 5, f"應呼叫 5 次，實際 {len(calls)}"
@@ -576,13 +577,13 @@ def test_segment_topic_split_text_timed_uses_absolute_time(monkeypatch):
 
     monkeypatch.setattr(C, "_topic_split", fake_topic)
 
-    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 3 段
+    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 ÷ 1200 = 4.5 → 5 段
     merged = C._segment_topic_split(segs, lambda p: "")
 
-    # 第二段（offset 約 1800 秒）的章節，時間戳必須落在 00:30:xx 附近
+    # 第二段（offset 約 1200 秒）的章節，時間戳必須落在 00:20:xx 附近
     second = merged[1]
-    assert "[00:30:" in second["text_timed"], (
-        f"第二段的 text_timed 必須是絕對時間（00:30:xx），實際 {second['text_timed'][:60]!r}"
+    assert "[00:20:" in second["text_timed"], (
+        f"第二段的 text_timed 必須是絕對時間（00:20:xx），實際 {second['text_timed'][:60]!r}"
     )
     assert "錯誤的相對時間" != second["text_timed"], "不可沿用 _topic_split 的相對時間"
 

@@ -389,11 +389,16 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 # 「讀完全文再規劃全局」，reasoning 吃光 10,000 max_tokens，正文回空
 # （實測 xSzizG0_LRY：finish_reason=length）。
 #
-# 分段後每段只有 30 分鐘逐字稿，prompt 規模回到短影片等級。
-# 2026-12-04 實測：30 分鐘一段的切章 prompt 約 10,665 字元 ≈ 7,110 token。
-# 這是「還跑得動」的上限，不是安全值 —— Nemotron 的 reasoning 會再吃掉
-# 數千 token，留給正文的空間就被壓縮。降到 20 分鐘（prompt 約 7,100 字元
-# ≈ 4,740 token），失敗機率明顯降低，代價是多幾次 LLM 呼叫（每次 60-180 秒）。
+# 分段後每段只送一部分逐字稿，prompt 規模回到可處理的範圍。
+#
+# 2026-12-04 實測（qwen3.6-35b-a3b，sYdN4b14rHU 的前三段）：
+#   20 分鐘一段 → prompt 15,136-15,198 字元（約 10,100 token）
+#   completion_tokens 3,483-4,515，耗時 60-75 秒
+# 比原本估的 7,100 字元高很多，因為中文逐字稿每個時間戳前綴的膨脹比預期大。
+# 但 completion 只有 4,500 上下（章節 JSON 極短），10,000 的預算有 2 倍餘裕。
+#
+# 30 分鐘一段的 prompt 會更大，那段時期曾讓 reasoning 吃光預算；20 分鐘
+# 是實測可穩定完成的長度，代價是多幾次 LLM 呼叫（每次 60-75 秒）。
 _SEGMENT_TARGET_SEC = 1200.0    # 20 分鐘
 # 最後一段若短於這個秒數，併回前一段 —— 否則會產出一個只有幾十秒的碎章節。
 _SEGMENT_MIN_TAIL_SEC = 60.0
@@ -575,9 +580,15 @@ def _merge_to_limit(chapters: list[dict], limit: int) -> list[dict]:
 # (AI 工具實際應用 vs AI 工具的實際應用), which does not affect downstream
 # stages because they key on index and start.
 _CHAPTER_TEMPERATURE = 0.1
-# 整份逐字稿會傳給 LLM，Nemotron 是推理模型（思考也算進 max_tokens），
-# 4000 不夠會被截斷成空 content。summarize.py 的短 prompt 仍用 DEFAULT_MAX_TOKENS=4000，
-# 所以這裡獨立定義，不碰 llm.DEFAULT_MAX_TOKENS。
+# 分段後的逐字稿（一段最多 20 分鐘）會傳給 LLM。推理模型的思考也計入
+# max_tokens，4000 不夠會被截斷成空 content，所以這裡獨立定義，
+# 不碰 llm.DEFAULT_MAX_TOKENS。
+#
+# 2026-12-04 實測（qwen3.6-35b-a3b，三段）：
+#   prompt 15,136-15,198 字元（≈10,100 token）
+#   completion_tokens 3,483-4,515，其中 reasoning 9,518-12,639 字元
+#   輸出的章節 JSON 只有 167-179 字元
+# 10,000 有兩倍餘裕 —— 切章不像章節摘要要寫上千字，不需要跟著調到 24,000。
 _CHAPTER_MAX_TOKENS = 10000
 
 
