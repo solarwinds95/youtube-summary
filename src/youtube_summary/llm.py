@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import os
@@ -128,29 +129,34 @@ def _read_with_deadline(resp, timeout: float) -> str:
     """
     deadline = time.monotonic() + timeout
     chunks: list[bytes] = []
+
+    # 關鍵：一定要用 read1()，不能用 read(n)。
+    # read(n) 會「湊滿 n bytes 才返回」，伺服器每 0.3 秒吐 1 byte 時，
+    # 湊滿 65536 bytes 需要 5.5 小時 —— deadline 檢查永遠輪不到。
+    # read1(n) 是「有多少拿多少」，拿到一點就返回，所以每輪都會回到
+    # 迴圈開頭檢查時間。2026-12-04 實測：read(n) 版本 deadline=2 秒
+    # 仍阻塞超過 60 秒；read1 版本 2.1 秒正確拋出。
+    # 用 isinstance 判斷，不要用 getattr(resp, "read1", None)：
+    # MagicMock 會自動生出任何屬性，getattr 永遠拿得到假的 read1，
+    # 測試替身因此走進「分塊讀取」分支並無限迴圈（2026-12-04 實際卡住）。
+    if not isinstance(resp, http.client.HTTPResponse):
+        # 測試替身或自訂包裝。這類物件的 read() 不會分塊，讀一次即可。
+        try:
+            body = resp.read()
+        except TypeError:
+            body = b""
+        return (body or b"").decode("utf-8")
+
+    reader = resp.read1
+
     while True:
-        # 先看剩餘時間，再讀：避免最後一次 read 因為沒有資料而永久阻塞。
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError(
                 f"讀取回應超過 {timeout} 秒仍未結束（已收 "
                 f"{sum(len(c) for c in chunks)} bytes）"
             )
-        # 拿 chunked 與否看不出來（真 HTTPResponse 的 read(n) 讀完會回 b""，
-        # 測試替身不會）。用「讀了兩塊後內容完全一樣」當偵測訊號：
-        # 真的串流不會連續兩次回同一段。偵測到就改一次性讀完。
-        if len(chunks) >= 2 and chunks[0] == chunks[1]:
-            rest = resp.read()
-            if rest:
-                # 一次性讀回的內容就是完整 body，前面那兩塊是重複的，
-                # 直接丟掉重來。
-                chunks = [rest]
-            break
-        try:
-            chunk = resp.read(65536)
-        except TypeError:
-            # 少數 response 替身（含某些測試雙）只實作無參數的 read()。
-            chunk = resp.read()
+        chunk = reader(65536)
         if not chunk:
             break
         chunks.append(chunk)

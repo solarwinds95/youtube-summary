@@ -421,28 +421,61 @@ def test_chat_json_error_does_not_retry(monkeypatch):
 # ── 硬性讀取逾時（2026-12-04）────────────────────────────────
 
 
-def test_read_with_deadline_raises_when_body_never_ends(monkeypatch):
-    """伺服器一直吐資料但永不結束 → 超過 timeout 要拋，不能無限拖。
+def test_read_with_deadline_bounds_a_slow_trickling_server():
+    """慢速吐位元組的伺服器要能被 deadline 擋下。
 
     這是 2026-12-04 的實際事故：xSzizG0_LRY 跑 80 分鐘、CPU 0%、
     連線 ESTABLISHED、模型 state=loaded 沒在算。urlopen(timeout=) 沒觸發，
     因為每次 socket 操作都在 timeout 內完成。
 
-    守的突變：拿掉 deadline 檢查 → 這個測試會一直跑到外部 timeout。
-    所以這裡把回傳內容設成「每塊都不同」，避免被 mock 偵測分支影響。
+    關鍵：必須用真正的 HTTPResponse（有 read1），因為 read(n) 會「湊滿
+    n bytes 才返回」—— deadline 檢查永遠輪不到。用假的 read() 測，
+    永遠測不出這個 bug（我第一版就是這樣自欺）。
+
+    守的突變：把 read1 改回 read(n) → 這個測試會卡到外部 timeout。
     """
+    import http.client
+    import socket
+    import threading
+    import time
+
     from youtube_summary import llm
 
-    class EndlessResp:
-        def __init__(self):
-            self.n = 0
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
 
-        def read(self, size=-1):
-            self.n += 1
-            return f"chunk{self.n}".encode()
+    def serve():
+        try:
+            conn, _ = srv.accept()
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n")
+            for _ in range(2000):
+                try:
+                    conn.sendall(b"x")
+                except OSError:
+                    break
+                time.sleep(0.3)
+            conn.close()
+        except OSError:
+            pass
 
-    with pytest.raises(TimeoutError, match="讀取回應超過"):
-        llm._read_with_deadline(EndlessResp(), timeout=0.05)
+    threading.Thread(target=serve, daemon=True).start()
+
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=600)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+
+        t0 = time.time()
+        with pytest.raises(TimeoutError, match="讀取回應超過"):
+            llm._read_with_deadline(resp, timeout=2.0)
+        elapsed = time.time() - t0
+        assert elapsed < 10, f"deadline 2 秒卻花了 {elapsed:.1f} 秒才拋"
+    finally:
+        srv.close()
 
 
 def test_read_with_deadline_normal_body(monkeypatch):
@@ -460,3 +493,42 @@ def test_read_with_deadline_normal_body(monkeypatch):
             return b'{"ok": true}'
 
     assert llm._read_with_deadline(OnceResp(), timeout=5) == '{"ok": true}'
+
+
+def test_read_with_deadline_normal_body_complete():
+    """正常 HTTPResponse 的 body 要完整讀回（read1 不該漏尾巴）。"""
+    import http.client
+    import socket
+    import threading
+
+    from youtube_summary import llm
+
+    payload = b'{"ok": true, "data": "' + b"x" * 5000 + b'"}'
+
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(1)
+    port = srv.getsockname()[1]
+
+    def serve():
+        try:
+            conn, _ = srv.accept()
+            conn.recv(65536)
+            conn.sendall(
+                b"HTTP/1.1 200 OK\r\nContent-Length: "
+                + str(len(payload)).encode() + b"\r\n\r\n" + payload
+            )
+            conn.close()
+        except OSError:
+            pass
+
+    threading.Thread(target=serve, daemon=True).start()
+    try:
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        conn.request("GET", "/")
+        resp = conn.getresponse()
+        body = llm._read_with_deadline(resp, timeout=5.0)
+        assert body.encode() == payload, f"body 不完整（{len(body)} vs {len(payload)}）"
+    finally:
+        srv.close()

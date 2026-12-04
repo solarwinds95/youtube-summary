@@ -614,3 +614,70 @@ def test_segment_topic_split_keeps_every_segment(monkeypatch):
     joined = "".join(c["text"] for c in merged)
     expected = "".join(s["text"] for s in segs)
     assert joined == expected, f"合併後字數不符（{len(joined)} vs {len(expected)}）"
+
+
+def test_zero_length_chapter_skipped_not_dumping_whole_part(monkeypatch):
+    """零長度章節要跳過，不能把整段塞進去。
+
+    2026-12-04 盲審抓到的真 bug：LLM 回重複的 start_index 時，某章
+    start == end，segs 篩選結果為空，舊的 `if not segs and part: segs = part`
+    會把整個 30 分鐘（實測 2,205 字）塞進那一章，而且沒有報錯。
+
+    守的突變：把那行 fallback 加回去 → 這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    def fake_topic(transcript, n, llm_call):
+        # 模擬 LLM 回重複索引：第一章正常，第二章 start==end
+        mid = len(transcript) // 2
+        return [
+            {"index": 0, "title": "正常章", "start": transcript[0]["start"],
+             "end": transcript[mid]["start"], "text": "", "source": "topic"},
+            {"index": 1, "title": "零長度章", "start": transcript[mid]["start"],
+             "end": transcript[mid]["start"], "text": "", "source": "topic"},
+            {"index": 2, "title": "尾章", "start": transcript[mid]["start"],
+             "end": transcript[-1]["end"], "text": "", "source": "topic"},
+        ]
+
+    monkeypatch.setattr(C, "_topic_split", fake_topic)
+
+    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 3 段
+    merged = C._segment_topic_split(segs, lambda p: "")
+
+    # 零長度章節應該被跳過，總字數不該超過原逐字稿
+    total = sum(len(c["text"]) for c in merged)
+    expected = sum(len(s["text"]) for s in segs)
+    assert total == expected, f"字數 {total} 不等於逐字稿 {expected}（零長度章節塞了重複內容）"
+    titles = [c["title"] for c in merged]
+    assert "零長度章" not in titles, "零長度章節應該被跳過"
+
+
+def test_fill_gaps_also_updates_text_timed():
+    """_fill_gaps 補進去的句子也要進 text_timed。
+
+    2026-12-04 盲審抓到：摘要只讀 text_timed（summarize.py:123），
+    _fill_gaps 只補 text，補進來的句子在摘要階段看不到。
+
+    守的突變：拿掉 text_timed 那行 → 這條紅。
+    """
+    from youtube_summary.chapters import _fill_gaps
+
+    transcript = [
+        {"start": 0.0, "end": 5.0, "text": "第一句"},
+        {"start": 5.0, "end": 10.0, "text": "中間句"},   # 這句在 gap 裡
+        {"start": 10.0, "end": 15.0, "text": "第二句"},
+    ]
+    chapters = [
+        {"index": 0, "title": "A", "start": 0.0, "end": 5.0,
+         "text": "第一句", "text_timed": "[00:00:00] 第一句"},
+        {"index": 1, "title": "B", "start": 10.0, "end": 15.0,
+         "text": "第二句", "text_timed": "[00:00:10] 第二句"},
+    ]
+
+    _fill_gaps(chapters, transcript)
+
+    assert "中間句" in chapters[0]["text"], "text 要補（既有行為）"
+    assert "中間句" in chapters[0]["text_timed"], (
+        "text_timed 也要補，否則摘要看不到這句"
+    )
+    assert chapters[0]["end"] == 10.0

@@ -241,14 +241,19 @@ def _fill_gaps(chapters: list[dict], transcript: list[dict]) -> None:
         next_chap = chapters[i + 1]
 
         # Find transcript segments in the gap between current end and next start
-        gap_parts = []
-        for seg in transcript:
-            if current["end"] <= seg["start"] < next_chap["start"]:
-                gap_parts.append(seg["text"])
+        gap_segs = [seg for seg in transcript
+                    if current["end"] <= seg["start"] < next_chap["start"]]
 
-        if gap_parts:
+        if gap_segs:
             current["end"] = next_chap["start"]
-            current["text"] += "".join(gap_parts)
+            current["text"] += "".join(seg["text"] for seg in gap_segs)
+            # text_timed 也要補（2026-12-04 盲審抓到）。
+            # 摘要只讀 text_timed（summarize.py:123），這裡只補 text 的話，
+            # 那些補進來的句子在摘要階段根本看不到 —— 實測 text ≠ text_timed。
+            # 用 _timed_text 產生帶時間戳的版本，直接接在後面。
+            current["text_timed"] = (
+                current.get("text_timed", "") + _timed_text(gap_segs)
+            )
 
 
 # ── even split ────────────────────────────────────────────────────
@@ -445,8 +450,15 @@ def _segment_topic_split(transcript: list[dict],
             # 用相對時間會讓第二段以後的所有時間引用偏掉，讀者回查影片就
             # 對不上。這裡改用原始 transcript 重新產生一次。
             segs = [s for s in part if start_abs <= s["start"] < end_abs]
-            if not segs and part:
-                segs = part       # 邊界情況：整段都算這一章
+            if not segs:
+                # 零長度章節：start_abs == end_abs（LLM 回了重複的 start_index，
+                # 或兩個相鄰章節的起點相同）。原本的「整段都算這一章」會把
+                # 整個 30 分鐘塞進來，實測產生 14,115 字（逐字稿 11,910 +
+                # 重複 2,205），而且沒有任何報錯（2026-12-04 盲審抓到）。
+                #
+                # 正確做法：這種章節沒有自己的內容，直接跳過。章節數少一個
+                # 遠比多一份重複內容好讀者。
+                continue
             merged.append(dict(
                 ch,
                 start=start_abs,

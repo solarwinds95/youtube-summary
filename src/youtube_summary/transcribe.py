@@ -188,6 +188,18 @@ def _split(audio: Path, workdir: Path, segment_sec: int) -> list[Path]:
     pcm = _ensure_pcm_wav(audio, workdir)
 
     # 切段：seg_000.wav, seg_001.wav, ...（半開區間 [start, start+segment_sec)）
+    #
+    # 先清掉同目錄舊的 seg_*.wav（2026-12-04 盲審抓到）：這支函式原本直接
+    # glob 出所有 seg_*.wav，同一支影片 24 小時內音檔長度改變時，上一次的
+    # 殘留會被一起轉錄。實測新音檔切 3 段、殘留 7 段，回傳 10 段。
+    # 失敗的中途檔現在會保留供重試（見 cli.py 的 finally），所以殘留是真實
+    # 會發生的情境，不能靠「通常沒有殘留」來假設。
+    for stale in workdir.glob("seg_*.wav"):
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
     out_pattern = str(workdir / "seg_%03d.wav")
     subprocess.run(
         ["ffmpeg", "-i", str(pcm), "-f", "segment",
