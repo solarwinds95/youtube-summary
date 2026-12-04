@@ -245,7 +245,10 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
     # 回 None 讓 _topic_split 退化成 _even_split，那條路徑保證涵蓋整份逐字稿。
     if not result:
         return None
-    if result[0]["start"] > transcript[0]["start"]:
+    # 用索引判斷，不用時間（2026-12-04 第四輪盲審指出）：
+    # transcript[0].start == transcript[1].start 時（vtt.py 註解明說會有
+    # 同時開始的 cue），用時間比較會漏擋 @1 的首章，實測仍丟「第0句」。
+    if parsed and parsed[0]["start_index"] > 0:
         return None
 
     return result
@@ -312,7 +315,8 @@ def _even_split(transcript: list[dict], n: int) -> list[dict]:
             end_time = transcript[-1]["end"]
 
         start_time = transcript[start_idx]["start"]
-        text_content = "".join(t["text"] for t in transcript[start_idx:end_idx])
+        segs = transcript[start_idx:end_idx]
+        text_content = "".join(t["text"] for t in segs)
 
         chapters.append({
             "index": i,
@@ -320,6 +324,11 @@ def _even_split(transcript: list[dict], n: int) -> list[dict]:
             "start": start_time,
             "end": end_time,
             "text": text_content,
+            # text_timed 一定要有（2026-12-04 第四輪盲審抓到功能回歸）。
+            # 摘要只讀 text_timed（summarize.py:123），少了它會退回純文字，
+            # 但 prompt 仍寫「每句前面用 [hh:mm:ss] 標了時間」，模型只能猜。
+            # 這條路徑原本沒有 text_timed，第一輪補上首章退化條件後才暴露。
+            "text_timed": _timed_text(segs),
             "source": "topic",
         })
 

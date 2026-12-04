@@ -751,3 +751,53 @@ def test_topic_split_keeps_llm_chapters_when_starting_at_zero():
 
     assert len(chapters) == 2, f"應採用 LLM 的 2 章，實際 {len(chapters)}"
     assert [c["title"] for c in chapters] == ["甲", "乙"]
+
+
+def test_even_split_has_text_timed():
+    """退化路徑產出的章節必須有 text_timed。
+
+    第四輪盲審抓到的功能回歸：第一輪補上「首章不從 0 → 退化 _even_split」
+    之後，退化路徑的章節沒有 text_timed。摘要只讀 text_timed
+    （summarize.py:123），少了它會退回純文字，但 prompt 仍宣稱
+    「每句前面用 [hh:mm:ss] 標了時間」，模型只能猜。
+
+    守的突變：拿掉 _even_split 的 text_timed 那行 → 這條紅。
+    """
+    from youtube_summary.chapters import _even_split
+
+    segs = _make_segments(600, seg_sec=5.0)
+    chapters = _even_split(segs, 3)
+
+    assert len(chapters) == 3
+    for c in chapters:
+        assert c.get("text_timed"), f"章節 {c['title']} 缺 text_timed"
+        assert c["text_timed"].startswith("["), "text_timed 應以時間戳開頭"
+        assert c["text_timed"].count("[") == c["text_timed"].count("]"), "時間戳括號要配對"
+
+
+def test_topic_split_fallback_when_first_cue_shares_start_time():
+    """首章檢查要用索引，不能用時間。
+
+    第四輪盲審指出：transcript[0].start == transcript[1].start 時
+    （vtt.py 註解明說會有同時開始的 cue），用時間比較會漏擋 @1 的首章，
+    實測仍丟掉「第0句」。
+
+    守的突變：把索引判斷改回時間比較 → 這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    # 前兩句時間完全相同
+    segs = [
+        {"start": 0.0, "end": 5.0, "text": "第0句"},
+        {"start": 0.0, "end": 5.0, "text": "第1句"},
+    ] + [{"start": i * 5.0, "end": (i + 1) * 5.0, "text": f"第{i}句"}
+         for i in range(2, 20)]
+
+    def fake_llm(prompt):
+        return '[{"title":"漏掉第一句","start_index":1}]'
+
+    chapters = C._topic_split(segs, 2, fake_llm)
+
+    joined = "".join(c["text"] for c in chapters)
+    assert "第0句" in joined, "首章從 @1 起算時必須退化，不能丟掉第0句"
+    assert len(joined) == sum(len(s["text"]) for s in segs)
