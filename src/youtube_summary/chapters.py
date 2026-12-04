@@ -390,13 +390,35 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 # （實測 xSzizG0_LRY：finish_reason=length）。
 #
 # 分段後每段只有 30 分鐘逐字稿，prompt 規模回到短影片等級。
-_SEGMENT_TARGET_SEC = 1800.0    # 30 分鐘
+# 2026-12-04 實測：30 分鐘一段的切章 prompt 約 10,665 字元 ≈ 7,110 token。
+# 這是「還跑得動」的上限，不是安全值 —— Nemotron 的 reasoning 會再吃掉
+# 數千 token，留給正文的空間就被壓縮。降到 20 分鐘（prompt 約 7,100 字元
+# ≈ 4,740 token），失敗機率明顯降低，代價是多幾次 LLM 呼叫（每次 60-180 秒）。
+_SEGMENT_TARGET_SEC = 1200.0    # 20 分鐘
 # 最後一段若短於這個秒數，併回前一段 —— 否則會產出一個只有幾十秒的碎章節。
 _SEGMENT_MIN_TAIL_SEC = 60.0
-# 合併後總章數上限。分段各自估章節數時，148 分鐘 × 5 段會算出 29 章
-# （2026-12-04 實測）。29 章對讀者太細，每章摘要很短、整體結構鬆散。
-# 短影片路徑的上限本來就是 12（_max_chapter_suggestion），這裡對齊它。
-_MAX_TOTAL_CHAPTERS = 12
+# 合併後總章數上限（2026-12-04 改成按時長算）。
+#
+# 原本固定 12 章。對 3 小時的聽證會這種影片，12 章等於每章 15 分鐘，太粗。
+# 改成「每 8 分鐘一章」為基準，下限 12（短片不因時長公式變少）、上限 30
+# （避免章節多到讀者失去焦點）。
+#
+#   30 分鐘 → max(12, 3) = 12
+#   148 分鐘 → max(12, 18) = 18（99 分鐘 → max(12, 12) = 12）
+#   3 小時  → max(12, 22) = 22
+_MAX_TOTAL_CHAPTERS = 12          # 下限
+_MAX_TOTAL_CHAPTERS_CAP = 30      # 上限
+_CHAPTER_MINUTES_FOR_CAP = 8      # 每 8 分鐘一章
+
+
+def _max_chapters_for(duration_sec: float) -> int:
+    """依影片長度決定總章節上限。
+
+    短片維持 12（不因公式變成 3 章）；長片按每 8 分鐘一章放大，
+    上限 30（再多讀者就找不到重點了）。
+    """
+    by_duration = int(duration_sec // (_CHAPTER_MINUTES_FOR_CAP * 60))
+    return max(_MAX_TOTAL_CHAPTERS, min(by_duration, _MAX_TOTAL_CHAPTERS_CAP))
 
 
 def _split_transcript_by_duration(transcript: list[dict],
@@ -500,9 +522,11 @@ def _segment_topic_split(transcript: list[dict],
                 index=len(merged),
             ))
 
-    # 總章數上限：超過就均勻合併相鄰章節（保留開頭與結尾的段落完整性）。
-    if len(merged) > _MAX_TOTAL_CHAPTERS:
-        merged = _merge_to_limit(merged, _MAX_TOTAL_CHAPTERS)
+    # 總章數上限：依影片時長決定（2026-12-04 改），超過就均勻合併相鄰章節。
+    duration_total = parts[-1][-1]["end"] - parts[0][0]["start"] if parts else 0.0
+    limit = _max_chapters_for(duration_total)
+    if len(merged) > limit:
+        merged = _merge_to_limit(merged, limit)
     return merged
 
 

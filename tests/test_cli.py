@@ -826,3 +826,21 @@ def test_tmp_cleanup_only_on_success(tmp_path):
     assert run_case(succeeded=False, keep_temp=True) is True, "keep_temp 一定保留"
     assert run_case(succeeded=True, keep_temp=True) is True, "keep_temp 一定保留"
     assert run_case(succeeded=True, keep_temp=False) is False, "成功且無 keep_temp 必須刪除"
+
+
+def test_required_mb_scales_with_duration():
+    """磁碟需求按影片長度算，下限 500 MB、上限 8000 MB。
+
+    2026-12-04 改動：原本固定 5000 MB。實測中間檔峰值：
+      11.7 分 → 54 MB、99 分 → 455 MB、148 分 → 681 MB、3 小時 → 828 MB
+    約每秒 0.1 MB，乘 2 當安全係數。
+
+    守的突變：改回固定 _REQUIRED_MB → 99 分與 148 分兩條紅。
+    """
+    from youtube_summary.cli import _required_mb_for
+
+    assert _required_mb_for(0) == 500, "未知長度退回下限"
+    assert _required_mb_for(19) == 500, "19 秒退回下限"
+    assert _required_mb_for(5940) == 1188, "99 分鐘"
+    assert _required_mb_for(8880) == 1776, "148 分鐘"
+    assert _required_mb_for(100 * 3600) == 8000, "超長影片封頂 8000"

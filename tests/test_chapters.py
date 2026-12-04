@@ -414,10 +414,11 @@ def test_split_transcript_by_duration_cuts_after_crossing_threshold():
     segs = _make_segments(8901)
     parts = _split_transcript_by_duration(segs)
 
-    assert len(parts) == 5, f"應切 5 段，實際 {len(parts)}"
+    # 2026-12-04 分段門檻從 30 分鐘降到 20 分鐘（1200 秒）
+    assert len(parts) == 8, f"應切 8 段，實際 {len(parts)}"
     for p in parts[:-1]:
         dur = p[-1]["end"] - p[0]["start"]
-        assert 1800 <= dur <= 1810, f"前段應略超過 1800 秒，實際 {dur}"
+        assert 1200 <= dur <= 1210, f"前段應略超過 1200 秒，實際 {dur}"
 
 
 def test_split_transcript_by_duration_no_loss_no_overlap():
@@ -456,8 +457,8 @@ def test_split_transcript_by_duration_merges_tiny_tail():
     """
     from youtube_summary.chapters import _split_transcript_by_duration
 
-    # 1800 + 20 秒，最後 20 秒該併回第一段
-    segs = _make_segments(1820, seg_sec=5.0)
+    # 20 分鐘 = 1200 秒。1220 秒時尾巴 20 秒該併回第一段。
+    segs = _make_segments(1220, seg_sec=5.0)
     parts = _split_transcript_by_duration(segs)
     assert len(parts) == 1, f"尾巴太短應併回，實際切成 {len(parts)} 段"
 
@@ -484,12 +485,12 @@ def test_segment_topic_split_merges_with_absolute_time(monkeypatch):
 
     monkeypatch.setattr(C, "_topic_split", fake_topic)
 
-    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 3 段
+    segs = _make_segments(5400, seg_sec=5.0)     # 90 分鐘 → 5400/1200 = 5 段
     merged = C._segment_topic_split(segs, lambda p: "")
 
-    assert len(calls) == 3, f"應呼叫 3 次，實際 {len(calls)}"
-    assert len(merged) == 6, f"3 段 × 2 章 = 6 章，實際 {len(merged)}"
-    assert [c["index"] for c in merged] == list(range(6)), "index 必須連續"
+    assert len(calls) == 5, f"應呼叫 5 次，實際 {len(calls)}"
+    assert len(merged) == 10, f"5 段 × 2 章 = 10 章，實際 {len(merged)}"
+    assert [c["index"] for c in merged] == list(range(10)), "index 必須連續"
     # 時間必須遞增（絕對座標）
     for a, b in zip(merged, merged[1:]):
         assert b["start"] >= a["start"], "時間軸必須單調遞增"
@@ -844,3 +845,27 @@ def test_short_video_single_chapter_has_text_timed():
     )
     # text 與 text_timed 去時間戳後要一致
     assert chapters[0]["text"] == "".join(s["text"] for s in segs)
+
+
+def test_max_chapters_scales_with_duration():
+    """章節上限按時長算：短片 12、148 分鐘 18、3 小時 22。
+
+    2026-12-04 改動：原本固定 12 章。3 小時的聽證會 12 章等於每章 15 分鐘，
+    太粗。改成每 8 分鐘一章為基準，下限 12、上限 30。
+
+    守的突變：把 _max_chapters_for 改回固定 12 → 148 分與 3 小時兩條紅。
+    """
+    from youtube_summary.chapters import _max_chapters_for
+
+    assert _max_chapters_for(30) == 12, "30 秒影片不該少於下限 12"
+    assert _max_chapters_for(702) == 12, "11.7 分鐘應維持 12（下限）"
+    assert _max_chapters_for(5940) == 12, "99 分鐘 = 12.375 章，取整 12"
+    assert _max_chapters_for(8880) == 18, "148 分鐘 = 18.5 章，取整 18"
+    assert _max_chapters_for(10800) == 22, "3 小時 = 22.5 章，取整 22"
+
+
+def test_max_chapters_capped():
+    """超長影片不會無限放大，上限 30。"""
+    from youtube_summary.chapters import _max_chapters_for
+
+    assert _max_chapters_for(10 * 3600) == 30, "10 小時仍應封頂 30"

@@ -339,11 +339,17 @@ def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
 
     segs: list[Path] = []
     out: list[dict] = []
+    # _ensure_pcm_wav 可能產生一個 <stem>_pcm.wav（非 16k mono 的來源）。
+    # 148 分鐘的音檔那份是 271 MB，轉錄完就沒用了（2026-12-04 加入清理）。
+    pcm_produced: Path | None = None
     try:
         if total <= segment_sec:
             segs = [audio]
         else:
+            pcm_maybe = workdir / (audio.stem + "_pcm.wav")
             segs = _split(audio, workdir, segment_sec)
+            if pcm_maybe.exists() and pcm_maybe.resolve() not in {s.resolve() for s in segs}:
+                pcm_produced = pcm_maybe
         for i, seg in enumerate(segs):
             out.extend(_transcribe_one(seg, i, segment_sec, vocabulary))
     except NoAudioTrack:
@@ -352,6 +358,10 @@ def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
         if len(segs) > 1:
             for seg in segs:
                 seg.unlink(missing_ok=True)
+        # PCM 轉檔只在「切過段」時產生，用完就刪。單段情況 audio 本身就是
+        # 呼叫端下載的音檔，不能刪（那是 fetch_audio 的回傳值）。
+        if pcm_produced is not None:
+            pcm_produced.unlink(missing_ok=True)
 
     # 末段 end 不能超過音檔實際長度（ffmpeg segment 可能產生略微越界的段）
     if out:

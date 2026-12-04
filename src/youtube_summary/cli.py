@@ -26,7 +26,15 @@ from .errors import CLIError, FetchError
 
 _VALID_FORMATS = ("md", "pdf", "html")
 
-_REQUIRED_MB = 5000
+# 磁碟空間需求的計算基準（2026-12-04 改）。
+# 原本是固定 5000 MB，對短影片太寬鬆、對長影片可能不夠。
+# 實測中間檔峰值（16 kHz mono PCM + 切段各一份 + 原始下載）：
+#   11.7 分 ≈ 54 MB、99 分 ≈ 455 MB、148 分 ≈ 681 MB、3 小時 ≈ 828 MB
+# 取「每秒音訊 → 約 0.1 MB 中間檔」再乘 2 當安全係數，並保留 500 MB 下限。
+_REQUIRED_MB = 500
+_REQUIRED_MB_PER_SEC = 0.1
+_REQUIRED_MB_CEILING = 8000
+
 _STALE_TMP_HOURS = 24
 
 
@@ -75,6 +83,18 @@ def parse_formats(raw: str) -> list[str]:
     return result
 
 
+
+
+def _required_mb_for(duration_sec: float) -> int:
+    """依影片長度估算所需的暫存空間（MB）。
+
+    實測中間檔峰值：
+      11.7 分 → 54 MB、99 分 → 455 MB、148 分 → 681 MB、3 小時 → 828 MB
+    約每秒 0.1 MB。乘 2 當安全係數（磁碟同時可能有其他暫存），
+    下限 500 MB（短影片不因公式變成個位數），上限 8000 MB。
+    """
+    by_duration = int(duration_sec * _REQUIRED_MB_PER_SEC * 2)
+    return max(_REQUIRED_MB, min(by_duration, _REQUIRED_MB_CEILING))
 
 
 def _check_disk_space(path: Path, required_mb: int = _REQUIRED_MB) -> None:
@@ -539,15 +559,22 @@ def main(argv=None) -> int:
     # 影片標題要先去 fetch_meta 拿，所以得放在 video_id 之後。
     # 補產（finish_pipeline）時 md 已存在，從它的 parent 反推，避免再打一次 API
     # 之外還可能拿到不同的 slug（標題被作者改過）而分裂成兩個資料夾。
+    meta_for_check: dict = {}
     if need_text:
-        meta = fetch_meta(args.url)
-        output_dir = make_output_dir(base_dir, meta)
+        meta_for_check = fetch_meta(args.url)
+        output_dir = make_output_dir(base_dir, meta_for_check)
     else:
         # found["md"] 一直有（md 一律產），從它反推實際的 dated 目錄。
         output_dir = str(found["md"].parent)
 
-    # 層 4：磁碟空間檢查（用 output_dir 的 parent，因為 output_dir 可能不存在）
-    _check_disk_space(Path(output_dir), required_mb=_REQUIRED_MB)
+    # 磁碟需求依影片長度算（2026-12-04）。補產路徑（else）沒有 meta，
+    # 用 0 讓它退回下限 500 MB —— 那條路徑只補 pdf/html，不需要音檔。
+    duration_for_check = float(meta_for_check.get("duration", 0) or 0)
+
+    # 層 4：磁碟空間檢查（用 output_dir 的 parent，因為 output_dir 可能不存在）。
+    # 需求依影片長度算（2026-12-04）：固定 5000 MB 對 3 小時影片偏緊。
+    _check_disk_space(Path(output_dir),
+                      required_mb=_required_mb_for(duration_for_check))
 
     # 層 1：中間檔寫進 .tmp/<video_id>
     tmp_root = Path(base_dir) / ".tmp" / video_id

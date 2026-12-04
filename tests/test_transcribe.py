@@ -566,3 +566,32 @@ def test_split_raises_when_stale_segment_cannot_be_removed(tmp_path, monkeypatch
 
     with pytest.raises(T.TranscribeError, match="無法清除舊的分段檔"):
         T._split(audio, tmp_path, 10)
+
+
+@pytest.mark.local_env
+def test_pcm_intermediate_removed_after_segmented_transcribe(tmp_path, monkeypatch):
+    """切段路徑產生的 _pcm.wav 轉錄完要刪掉。
+
+    148 分鐘的音檔那份是 271 MB（2026-12-04 加入清理）。
+    守的突變：把 pcm_produced.unlink 那行拿掉 → 這條紅。
+    """
+    from youtube_summary import transcribe as T
+
+    audio = tmp_path / "src.wav"
+    subprocess.run(["ffmpeg", "-f", "lavfi", "-i", "sine=frequency=440:duration=25",
+                    "-ar", "22050", "-ac", "2", str(audio)],   # 非 16k mono → 會產生 _pcm
+                   check=True, capture_output=True, timeout=60)
+
+    pcm = tmp_path / (audio.stem + "_pcm.wav")
+
+    # 讓 _transcribe_one 不真的跑 whisper，只回固定結果
+    monkeypatch.setattr(T, "_transcribe_one",
+                        lambda seg, i, sec, vocab: [{"start": i * sec, "end": i * sec + 1,
+                                                      "text": f"s{i}"}])
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+
+    rows = T.transcribe(audio, tmp_path, segment_sec=10)
+
+    assert rows, "應該有轉錄結果"
+    assert not pcm.exists(), "_pcm.wav 應該在轉錄完後被刪除"
