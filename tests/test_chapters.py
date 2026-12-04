@@ -815,3 +815,32 @@ def test_topic_split_fallback_when_first_cue_shares_start_time():
     joined = "".join(c["text"] for c in chapters)
     assert "第0句" in joined, "首章從 @1 起算時必須退化，不能丟掉第0句"
     assert len(joined) == sum(len(s["text"]) for s in segs)
+
+
+def test_short_video_single_chapter_has_text_timed():
+    """逐字稿 <3 段時回單章，必須帶 text_timed。
+
+    第五輪盲審指出：這是短影音會真實走到的路徑，摘要 prompt 宣稱
+    「每句前面用 [hh:mm:ss] 標了時間」，但章節沒有 text_timed，
+    模型只能猜時間。
+
+    守的突變：拿掉 text_timed 那行 → 這條紅。
+    """
+    from youtube_summary.chapters import _fmt_hms, split_chapters
+
+    segs = [
+        {"start": 0.0, "end": 5.0, "text": "第一句"},
+        {"start": 5.0, "end": 10.0, "text": "第二句"},
+    ]
+
+    chapters = split_chapters({"title": "短影片"}, segs)
+
+    assert len(chapters) == 1
+    expected = "".join(f"[{_fmt_hms(s['start'])}] {s['text']}" for s in segs)
+    assert chapters[0]["text_timed"] == expected, (
+        f"短影音單章必須有正確的 text_timed\n"
+        f"  預期: {expected!r}\n"
+        f"  實際: {chapters[0].get('text_timed')!r}"
+    )
+    # text 與 text_timed 去時間戳後要一致
+    assert chapters[0]["text"] == "".join(s["text"] for s in segs)

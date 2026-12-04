@@ -596,6 +596,12 @@ def split_chapters(meta: dict, transcript: list[dict],
             "start": transcript[0]["start"],
             "end": transcript[-1]["end"],
             "text": "".join(t["text"] for t in transcript),
+            # text_timed 一定要有（2026-12-04 第五輪盲審指出）。
+            # 摘要只讀 text_timed（summarize.py:123），少了它會退回純文字，
+            # 但 prompt 仍宣稱「每句前面用 [hh:mm:ss] 標了時間」，模型只能
+            # 猜時間。短影音（<3 段的逐字稿）正好走這條路，是真實會發生的
+            # 情境，不是理論邊界。
+            "text_timed": _timed_text(transcript),
             "source": "topic",
         }]
 
