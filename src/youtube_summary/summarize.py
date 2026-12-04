@@ -416,9 +416,14 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
             for i, c in enumerate(chapters)
         }
         indexed: dict[int, dict] = {}
+        done_count = 0
         for future in as_completed(futures):
             idx = futures[future]
             indexed[idx] = future.result()
+            done_count += 1
+            # 逐章進度（2026-12-04）。用 note 而非 emit，因為它不佔階段編號。
+            from . import progress as _progress
+            _progress.note(f"章節 {done_count}/{len(chapters)} 完成")
 
     summarized = [indexed[i] for i in range(len(chapters))]
     overall = summarize_overall(summarized, meta, llm_call)

@@ -230,6 +230,7 @@ from .fetch import fetch_audio, fetch_meta, fetch_subs
 from .vtt import parse_vtt, pick_source, to_taiwan
 from .transcribe import extract_vocabulary, transcribe
 from .chapters import split_chapters
+from . import progress
 from .render_common import is_chinese_lang
 from .summarize import summarize_all
 from .render_common import slugify
@@ -380,25 +381,38 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     out_dir = Path(out_dir)
     tmp_dir.mkdir(parents=True, exist_ok=True)
 
+    progress.start(6)
+
+    progress.emit("取得影片資訊")
     meta = fetch_meta(url)
     duration_sec = int(meta.get("duration", 0) or 0)
+    progress.note(f"{meta.get('title', '')[:40]}　{duration_sec/60:.1f} 分")
 
     check_duration(duration_sec, _opt(opts, "yes", False))
 
     source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
     meta = _to_taiwan_meta(meta, chosen_lang)
+
+    kind = source.get("kind", "")
+    progress.emit(
+        "下載字幕" if kind in ("manual", "auto") else "下載音檔並轉錄（whisper）"
+    )
     # 從標題抽英文專有名詞，給 whisper 當 initial_prompt。標題幾乎一定會
     # 提到主要公司或產品，那正是 ASR 最容易聽錯的部分。
     transcript, _provenance = acquire_transcript(
         source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False),
         vocabulary=extract_vocabulary(str(meta.get("title", ""))),
     )
+    progress.note(f"{len(transcript)} 段逐字稿")
 
+    progress.emit("切分章節")
     chapters = split_chapters(meta, transcript)
     if not chapters:
         raise CLIError("章節為空，無法產出摘要")
+    progress.note(f"{len(chapters)} 章")
 
+    progress.emit(f"產生摘要（{len(chapters)} 章 + 整體總結）")
     summarized_chapters, overall = summarize_all(chapters, meta, chosen_lang)
     summary = {
         "chapters": summarized_chapters,
@@ -408,17 +422,17 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
 
     results: dict = {"md": None, "pdf": None, "html": None}
 
-    # md 永遠產：先寫一份文字摘要。
-
+    progress.emit("渲染 Markdown")
     results["md"] = render_markdown(summary, meta, outdir=out_dir)
 
-
     # 用 wanted 而非請求的全部格式：md 缺、pdf 已存在時，不重渲染既有 pdf。
-
     if "pdf" in wanted:
+        progress.emit("渲染 PDF")
         results["pdf"] = render_pdf(summary, meta, outdir=out_dir)
     if "html" in wanted:
+        progress.emit("渲染 HTML")
         results["html"] = render_html(summary, meta, outdir=out_dir)
+    progress.done()
     return results
 
 
