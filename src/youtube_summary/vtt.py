@@ -321,6 +321,12 @@ _PREFERRED_AUTO_LANGS = ("en", "zh-TW", "zh-Hant", "zh-Hans", "zh")
 # 語言代碼形狀：2-3 字母主碼，可選 1 個區碼（zh-TW、en、zh-Hans）
 _LANG_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$")
 
+# 不是語音逐字稿的「字幕」軌（2026-12-04 實測 PTN7NnNhSUs）：
+# 直播影片的 subtitles 可能只有 live_chat，那是聊天室訊息，時間軸與內容
+# 都跟影片語音無關。把它當 manual 用會 parse 出 0 段逐字稿，然後整支失敗。
+# 排除後會退到 automatic_captions 或 whisper。
+_NON_TRANSCRIPT_LANGS = frozenset({"live_chat", "live-chat", "rechat"})
+
 
 def _looks_like_lang(value: str) -> bool:
     return bool(_LANG_CODE_RE.match(value))
@@ -374,6 +380,10 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
                 elif isinstance(entry, str):
                     if _looks_like_lang(entry):
                         auto_langs.add(entry)
+
+    # 排掉直播聊天室等非逐字稿軌（見 _NON_TRANSCRIPT_LANGS 說明）。
+    subtitle_langs -= _NON_TRANSCRIPT_LANGS
+    auto_langs -= _NON_TRANSCRIPT_LANGS
 
     # Priority 1: subtitles 有目標語言 → manual（工單原則：有 subtitles 就用
     # manual，不管語言；偵好清單內的優先，否則取 subtitle_langs 裡的一個）

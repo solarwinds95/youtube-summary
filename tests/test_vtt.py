@@ -754,3 +754,32 @@ def test_parse_vtt_punct_normalized():
     full = result[0]["text"]
     assert "，" in full
     assert "," not in full
+
+
+# ── 非逐字稿軌要排除（2026-12-04）─────────────────────────
+
+def test_pick_source_ignores_live_chat():
+    """只有 live_chat 時要退回 whisper，不能當成 manual 字幕。
+
+    2026-12-04 實測 PTN7NnNhSUs（61 分鐘直播）：subtitles 只有 live_chat，
+    pick_source 把它選成 manual，parse_vtt 解析出 0 段，整支失敗。
+
+    守的突變：把 _NON_TRANSCRIPT_LANGS 的過濾拿掉 → 這條紅。
+    """
+    meta = {
+        "subtitles": {"live_chat": [{"ext": "json"}]},
+        "automatic_captions": {},
+    }
+    src = pick_source(meta, prefer="zh-TW")
+    assert src["kind"] == "whisper", f"應退回 whisper，實際 {src}"
+
+
+def test_pick_source_live_chat_does_not_shadow_real_subtitle():
+    """有 live_chat 也有真實字幕時，要用真實字幕。"""
+    meta = {
+        "subtitles": {"live_chat": [{"ext": "json"}], "zh-Hant": [{"ext": "vtt"}]},
+        "automatic_captions": {},
+    }
+    src = pick_source(meta, prefer="zh-TW")
+    assert src["kind"] == "manual"
+    assert src["lang"] == "zh-Hant", f"應選 zh-Hant，實際 {src}"
