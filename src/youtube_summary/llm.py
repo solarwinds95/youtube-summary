@@ -124,6 +124,11 @@ def _read_once_with_deadline(resp, timeout: float) -> str:
     為什麼只讀一次：它們的 read() 不像 HTTPResponse 會回 b""，進分塊迴圈
     會永遠不結束。一次讀完是安全的上界 —— 真正的分塊讀取只發生在
     HTTPResponse 上。
+
+    已知限制（第三輪盲審指出，這裡明文記下）：逾時後 worker thread 仍會
+    存活到 read() 返回為止。daemon 執行緒不會阻止程式結束，但若 reader
+    永不返回，thread 與它持有的 resp 就會一直存在。production 的 chat()
+    走 HTTPResponse 路徑，不受影響；這條路徑只服務測試替身與包裝物件。
     """
     import threading
 

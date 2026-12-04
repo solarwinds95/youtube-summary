@@ -233,9 +233,22 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
             "source": "topic",
         })
 
-    # 全部都被跳過 → 沒有可用章節，交給上層處理（_topic_split 會退化成
-    # _even_split，那條路徑保證至少一章）。
-    return result or None
+    # 判斷「這份切法能不能用」（2026-12-04 第三輪盲審抓到我原本的 `or None`
+    # 是死碼：最後一章的 text_end 一定是 len(transcript)，segs 永不为空，
+    # 所以 result 永遠至少一章 —— 就算 LLM 回的全是重複索引也一樣）。
+    #
+    # 兩個問題要一起擋：
+    #   1. 結果為空 → 不可用
+    #   2. 第一章不從索引 0 起算 → 開頭那段內容不屬於任何章節，會被丟掉
+    #      （實測：全重複索引 @10 時回單章，前 50 秒的內容整個消失）
+    #
+    # 回 None 讓 _topic_split 退化成 _even_split，那條路徑保證涵蓋整份逐字稿。
+    if not result:
+        return None
+    if result[0]["start"] > transcript[0]["start"]:
+        return None
+
+    return result
 
 
 # ── gap filling ────────────────────────────────────────────────────

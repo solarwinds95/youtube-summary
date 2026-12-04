@@ -703,3 +703,51 @@ def test_topic_split_skips_zero_length_chapters(monkeypatch):
     assert len(result) == 2, f"重複索引那章應被跳過，實際 {len(result)} 章"
     assert all(c["text"] for c in result), "不該有 text 空的章節"
     assert [c["index"] for c in result] == [0, 1], "index 要連續"
+
+
+def test_topic_split_falls_back_when_chapters_start_late(monkeypatch):
+    """首章不從 0 起算時，經由 _topic_split 退化成 _even_split，涵蓋全文。
+
+    第三輪盲審抓到的真問題：全重複索引 @10 時，_parse_llm_chapters 回
+    單章（只含 transcript[10:]），前 50 秒的內容整個消失，而且從未退化。
+    _even_split 保證涵蓋整份逐字稿。
+
+    守的突變：拿掉 `if result[0]["start"] > transcript[0]["start"]: return None`
+    → 這條紅（前段內容丟失）。
+    """
+    from youtube_summary import chapters as C
+
+    segs = _make_segments(600, seg_sec=5.0)     # 10 分鐘、120 句
+    total_chars = sum(len(s["text"]) for s in segs)
+
+    def fake_llm(prompt):
+        # 全重複索引，且從第 10 句開始 → 首章不從 0 起算
+        return '[{"title":"A","start_index":10},{"title":"B","start_index":10}]'
+
+    chapters = C._topic_split(segs, 3, fake_llm)
+
+    assert chapters, "必須拿到可用章節"
+    joined = "".join(c["text"] for c in chapters)
+    assert len(joined) == total_chars, (
+        f"退化後必須涵蓋全文（{len(joined)} vs {total_chars}），"
+        "不可丟掉開頭段落"
+    )
+    assert chapters[0]["start"] == segs[0]["start"], "首章必須從 0 開始"
+
+
+def test_topic_split_keeps_llm_chapters_when_starting_at_zero():
+    """LLM 的切法從 0 起算時，採用它的結果，不退化。
+
+    守的突變：把退化條件寫成「永遠 return None」→ 這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    segs = _make_segments(600, seg_sec=5.0)
+
+    def fake_llm(prompt):
+        return '[{"title":"甲","start_index":0},{"title":"乙","start_index":60}]'
+
+    chapters = C._topic_split(segs, 2, fake_llm)
+
+    assert len(chapters) == 2, f"應採用 LLM 的 2 章，實際 {len(chapters)}"
+    assert [c["title"] for c in chapters] == ["甲", "乙"]
