@@ -532,3 +532,50 @@ def test_read_with_deadline_normal_body_complete():
         assert body.encode() == payload, f"body 不完整（{len(body)} vs {len(payload)}）"
     finally:
         srv.close()
+
+
+def test_read_with_deadline_bounds_a_fake_endless_reader():
+    """非 HTTPResponse 的 endless reader 也要受 deadline 管。
+
+    第二輪盲審抓到：第一版用 isinstance 分岔後，非 HTTPResponse 分支整段
+    繞過 deadline（實測 deadline 2 秒、5.76 秒才返回）。現在兩條路徑共用
+    同一個 deadline 迴圈。
+
+    守的突變：把非 HTTPResponse 改回「一次 read() 就 return」→ 這條紅。
+    """
+    import time
+
+    from youtube_summary import llm
+
+    class EndlessResp:
+        def __init__(self):
+            self.n = 0
+
+        def read(self, size=-1):
+            # 真的永不返回（模擬阻塞的 reader）。用 sleep 而非迴圈吐資料，
+            # 才能測到「thread join 逾時」這條路徑。
+            time.sleep(10)
+            return b"x"
+
+    t0 = time.time()
+    with pytest.raises(TimeoutError, match="讀取回應超過"):
+        llm._read_with_deadline(EndlessResp(), timeout=0.3)
+    assert time.time() - t0 < 3, "應在 deadline 附近就拋，不能拖"
+
+
+def test_read_with_deadline_does_not_swallow_reader_errors():
+    """reader 拋的 TypeError 不能被吞成空字串。
+
+    第二輪盲審抓到：舊版 except TypeError 會把回應物件的內部錯誤吞掉，
+    上層只看到「JSON 不合法」，查不到真因。
+
+    守的突變：加回 except TypeError: return "" → 這條紅。
+    """
+    from youtube_summary import llm
+
+    class BrokenResp:
+        def read(self, size=-1):
+            raise TypeError("response object is broken")
+
+    with pytest.raises(TypeError, match="broken"):
+        llm._read_with_deadline(BrokenResp(), timeout=5.0)

@@ -215,8 +215,16 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
         segs = transcript[c["start_index"]:text_end]
         text_content = "".join(t["text"] for t in segs)
 
+        # 零長度章節要跳過（2026-12-04 第二輪盲審抓到單段路徑仍有這個洞）。
+        # LLM 回重複的 start_index 時，這一章的 segs 是空的：沒有內容、
+        # 也沒有時間範圍。照樣送進 summarize_all 會產出空摘要，而且
+        # 編輯器會渲染出一個「沒有內文的章節」。多段路徑已在
+        # _segment_topic_split 擋掉，這裡是單段路徑的對應修正。
+        if not segs:
+            continue
+
         result.append({
-            "index": i,
+            "index": len(result),
             "title": c["title"],
             "start": start_time,
             "end": end,
@@ -225,7 +233,9 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
             "source": "topic",
         })
 
-    return result
+    # 全部都被跳過 → 沒有可用章節，交給上層處理（_topic_split 會退化成
+    # _even_split，那條路徑保證至少一章）。
+    return result or None
 
 
 # ── gap filling ────────────────────────────────────────────────────

@@ -190,15 +190,21 @@ def _split(audio: Path, workdir: Path, segment_sec: int) -> list[Path]:
     # 切段：seg_000.wav, seg_001.wav, ...（半開區間 [start, start+segment_sec)）
     #
     # 先清掉同目錄舊的 seg_*.wav（2026-12-04 盲審抓到）：這支函式原本直接
-    # glob 出所有 seg_*.wav，同一支影片 24 小時內音檔長度改變時，上一次的
-    # 殘留會被一起轉錄。實測新音檔切 3 段、殘留 7 段，回傳 10 段。
-    # 失敗的中途檔現在會保留供重試（見 cli.py 的 finally），所以殘留是真實
-    # 會發生的情境，不能靠「通常沒有殘留」來假設。
+    # glob 出所有 seg_*.wav，同一支影片在上次失敗後重跑時，上一次的殘留會被
+    # 一起轉錄。實測新音檔切 3 段、殘留 7 段，回傳 10 段。
+    #
+    # 注意：這裡不能吞 OSError（第二輪盲審抓到）。若某個舊段刪不掉（檔案被
+    # 鎖住、權限不足），吞掉之後 glob 仍會撿到它，於是它被送進 ASR，最後才由
+    # transcribe() 的 finally 以 PermissionError 爆出，而 cli.py 只記成
+    # kind="unknown" —— 錯誤訊息指向錯誤的地方。刪不掉就當場報錯，讓呼叫端
+    # 知道是「舊檔清不掉」，而不是「ASR 壞了」。
     for stale in workdir.glob("seg_*.wav"):
         try:
             stale.unlink()
-        except OSError:
-            pass
+        except OSError as exc:
+            raise TranscribeError(
+                f"無法清除舊的分段檔 {stale.name}：{exc}（請檢查權限或是否被其他程序佔用）"
+            ) from exc
 
     out_pattern = str(workdir / "seg_%03d.wav")
     subprocess.run(

@@ -510,3 +510,59 @@ def test_transcribe_punct_normalized(tmp_path):
     joined = " ".join(r["text"] for r in rows)
     assert "，" in joined
     assert "," not in joined
+
+
+# ── 切段前清舊 seg_*.wav（2026-12-04） ─────────────────
+
+@pytest.mark.local_env
+def test_split_clears_stale_segments(tmp_path):
+    """切段前必須清掉殘留的 seg_*.wav，否則舊段會被一起轉錄。
+
+    守的突變：移除清理迴圈 → 這條紅。
+    """
+    from youtube_summary.transcribe import _split
+
+    audio = tmp_path / "a.wav"
+    subprocess.run(["ffmpeg", "-f", "lavfi", "-i", "sine=frequency=440:duration=25",
+                    "-ar", "16000", "-ac", "1", str(audio)],
+                   check=True, capture_output=True, timeout=60)
+
+    # 先放 7 個殘留，檔名故意排在實際切段之前
+    for i in range(7):
+        (tmp_path / f"seg_{i:03d}.wav").write_bytes(b"stale")
+
+    segs = _split(audio, tmp_path, 10)
+    assert len(segs) == 3, f"25 秒切 10 秒應得 3 段，實際 {len(segs)}（舊段被撿進來）"
+
+
+@pytest.mark.local_env
+def test_split_raises_when_stale_segment_cannot_be_removed(tmp_path, monkeypatch):
+    """清不掉的舊段要報錯，不能靜默吞掉。
+
+    第二輪盲審抓到：舊版 except OSError: pass 之後 glob 仍撿到它，
+    最後才由 transcribe() 的 finally 以 PermissionError 爆出，錯誤訊息
+    指向錯誤的地方。
+
+    守的突變：把 raise 改回 pass → 這條紅。
+    """
+    from youtube_summary import transcribe as T
+
+    stale = tmp_path / "seg_000.wav"
+    stale.write_bytes(b"locked")
+
+    real_unlink = Path.unlink
+
+    def fake_unlink(self, *a, **k):
+        if self.name == "seg_000.wav":
+            raise PermissionError("locked by another process")
+        return real_unlink(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", fake_unlink)
+
+    audio = tmp_path / "a.wav"
+    subprocess.run(["ffmpeg", "-f", "lavfi", "-i", "sine=frequency=440:duration=25",
+                    "-ar", "16000", "-ac", "1", str(audio)],
+                   check=True, capture_output=True, timeout=60)
+
+    with pytest.raises(T.TranscribeError, match="無法清除舊的分段檔"):
+        T._split(audio, tmp_path, 10)

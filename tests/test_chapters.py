@@ -681,3 +681,25 @@ def test_fill_gaps_also_updates_text_timed():
         "text_timed 也要補，否則摘要看不到這句"
     )
     assert chapters[0]["end"] == 10.0
+
+
+def test_topic_split_skips_zero_length_chapters(monkeypatch):
+    """單段路徑（_topic_split）也要跳過零長度章節。
+
+    第二輪盲審抓到：多段路徑已修，但單段仍輸出 text="" 的零長度章節，
+    照樣送進 summarize_all。
+
+    守的突變：拿掉 _parse_llm_chapters 裡的 `if not segs: continue` → 這條紅。
+    """
+    from youtube_summary import chapters as C
+
+    segs = _make_segments(600, seg_sec=5.0)     # 10 分鐘、120 句
+
+    # LLM 回：0（正常）、60（正常）、60（重複索引 → 零長度）
+    raw = '[{"title":"A","start_index":0},{"title":"B","start_index":60},{"title":"重複","start_index":60}]'
+    result = C._parse_llm_chapters(raw, segs, {})
+
+    assert result is not None
+    assert len(result) == 2, f"重複索引那章應被跳過，實際 {len(result)} 章"
+    assert all(c["text"] for c in result), "不該有 text 空的章節"
+    assert [c["index"] for c in result] == [0, 1], "index 要連續"

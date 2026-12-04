@@ -114,6 +114,38 @@ def model() -> str:
     return os.environ.get("YT_LLM_MODEL", DEFAULT_MODEL)
 
 
+def _read_once_with_deadline(resp, timeout: float) -> str:
+    """對非 HTTPResponse 的回應物件做一次讀取，但受 deadline 保護。
+
+    為什麼要包 deadline：這些物件（測試替身、自訂包裝）的 read() 可能在
+    慢速資料來源上阻塞很久。第二輪盲審抓到第一版直接 bypass 了 deadline
+    （實測 deadline 2 秒、5.76 秒才返回）。
+
+    為什麼只讀一次：它們的 read() 不像 HTTPResponse 會回 b""，進分塊迴圈
+    會永遠不結束。一次讀完是安全的上界 —— 真正的分塊讀取只發生在
+    HTTPResponse 上。
+    """
+    import threading
+
+    body: list[bytes] = []
+    errors: list[BaseException] = []
+
+    def _work() -> None:
+        try:
+            body.append(resp.read() or b"")
+        except BaseException as exc:      # noqa: BLE001 - 原樣轉拋
+            errors.append(exc)
+
+    t = threading.Thread(target=_work, daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        raise TimeoutError(f"讀取回應超過 {timeout} 秒仍未結束")
+    if errors:
+        raise errors[0]
+    return (body[0] if body else b"").decode("utf-8")
+
+
 def _read_with_deadline(resp, timeout: float) -> str:
     """讀完整個 HTTP 回應，總時間不超過 timeout 秒。
 
@@ -136,17 +168,22 @@ def _read_with_deadline(resp, timeout: float) -> str:
     # read1(n) 是「有多少拿多少」，拿到一點就返回，所以每輪都會回到
     # 迴圈開頭檢查時間。2026-12-04 實測：read(n) 版本 deadline=2 秒
     # 仍阻塞超過 60 秒；read1 版本 2.1 秒正確拋出。
-    # 用 isinstance 判斷，不要用 getattr(resp, "read1", None)：
-    # MagicMock 會自動生出任何屬性，getattr 永遠拿得到假的 read1，
-    # 測試替身因此走進「分塊讀取」分支並無限迴圈（2026-12-04 實際卡住）。
+    #
+    # 沒有 read1 的回應物件（自訂包裝、罕見的 socket 包裝）退回 read——
+    # 但【仍然走同一個 deadline 迴圈】，不是整段繞過。第二輪盲審抓到第一版
+    # 用 isinstance 分岔後，非 HTTPResponse 分支完全不受 deadline 管
+    # （實測 deadline 2 秒、5.76 秒才返回）。現在兩條路徑共用這個迴圈，
+    # 只是每輪呼叫的讀取函式不同。
+    #
+    # read() 也不吞 TypeError：那代表回應物件壞了，吞掉會回空字串，
+    # 上層只會看到「JSON 不合法」，查不到真因。
+    # 只有真正的 HTTPResponse 才有可信的 read1。MagicMock 會自動生成任何
+    # 屬性（而且都是 callable、永遠回同一段內容），所以不能用 getattr 判斷。
+    # 非 HTTPResponse 的回應物件（測試替身、自訂包裝）不進分塊迴圈 ——
+    # 它們的 read() 不會回空，迴圈永遠不結束。但仍受 deadline 保護：
+    # 包一個一次性的讀取，外面套 deadline 檢查。
     if not isinstance(resp, http.client.HTTPResponse):
-        # 測試替身或自訂包裝。這類物件的 read() 不會分塊，讀一次即可。
-        try:
-            body = resp.read()
-        except TypeError:
-            body = b""
-        return (body or b"").decode("utf-8")
-
+        return _read_once_with_deadline(resp, timeout)
     reader = resp.read1
 
     while True:
