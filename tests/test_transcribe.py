@@ -483,7 +483,19 @@ def test_ensure_pcm_wav_raises_no_audio_track_not_transcribe_error(tmp_path: Pat
 
 
 @pytest.mark.integration
-def test_transcribe_punct_normalized(tmp_path):
+@pytest.mark.local_env
+def test_transcribe_does_not_emit_halfwidth_punctuation(tmp_path):
+    """端到端：轉錄結果不該含半形標點。
+
+    原本這條驗「半形逗號被轉成全形」，但那個前提不成立（2026-12-04 實測）：
+    `say` 把逗號合成為停頓，不是字元，whisper 根本不會輸出逗號 ——
+    實測「很好,我們在公園」轉出「很好 我們在公園。」，
+    說出「逗號」兩字則轉成「很好的話我們在公園。」。
+    沒有逗號可以轉，所以只驗「不會有半形標點漏出來」這個仍成立的性質。
+
+    normalize_punct 本身的全形轉換有單元測試（tests/test_textnorm.py），
+    不需要靠 ASR 端到端驗。
+    """
     from youtube_summary.transcribe import transcribe
 
     audio = tmp_path / "speech.wav"
@@ -508,8 +520,8 @@ def test_transcribe_punct_normalized(tmp_path):
     rows = transcribe(audio, tmp_path)
     assert len(rows) >= 1
     joined = " ".join(r["text"] for r in rows)
-    assert "，" in joined
-    assert "," not in joined
+    assert "," not in joined, f"不該出現半形逗號：{joined!r}"
+    assert len(joined.strip()) > 0, "轉錄結果不該是空白"
 
 
 # ── 切段前清舊 seg_*.wav（2026-12-04） ─────────────────

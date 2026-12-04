@@ -40,7 +40,7 @@ markers = [
     "integration: needs network access (set YT_INTEGRATION=1)",
     "local_env: asserts against this machine's real paths or tools; CI skips it",
 ]
-addopts = "--disable-socket --allow-hosts=127.0.0.1,localhost,::1,192.168.88.3"
+addopts = "--disable-socket --allow-hosts=127.0.0.1,localhost,::1"
 
 [tool.mutmut]
 paths_to_mutate = ["src/youtube_summary/"]
