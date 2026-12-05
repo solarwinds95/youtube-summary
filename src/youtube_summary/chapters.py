@@ -588,8 +588,17 @@ _CHAPTER_TEMPERATURE = 0.1
 #   prompt 15,136-15,198 字元（≈10,100 token）
 #   completion_tokens 3,483-4,515，其中 reasoning 9,518-12,639 字元
 #   輸出的章節 JSON 只有 167-179 字元
-# 10,000 有兩倍餘裕 —— 切章不像章節摘要要寫上千字，不需要跟著調到 24,000。
-_CHAPTER_MAX_TOKENS = 10000
+#
+# 2026-12-05 上調 10,000 → 16,000：
+# 一支 148 分鐘影片的 8 段逐段實測全過（completion 2,535-3,808，
+# 平均 2,950），但同一天稍早同一支影片在切章節時失敗一次
+# （finish_reason=length、content 空）。重跑就過，因此判定是
+# reasoning 的間歇性失控，不是常態不足。
+#
+# 16,000 讓失控時多撐約 60%，代價只是一次失敗多花一分鐘。
+# 不跟章節摘要的 24,000 對齊——切章只需輸出 150-180 字的 JSON，
+# 給太多只會在真失控時浪費更多時間。
+_CHAPTER_MAX_TOKENS = 16000
 
 
 def _default_llm_call(prompt: str) -> str:
