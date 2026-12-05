@@ -114,3 +114,161 @@ def test_transcript_after_chapters(tmp_path):
     # 逐字稿在 </body> 之前
     body_idx = content.index("</body>")
     assert transcript_idx < body_idx
+
+
+from _html_structure import body_top_level_tags as _body_top_level_tags
+
+
+def test_body_has_exactly_two_element_children():
+    """body 必須恰好有兩個直接子元素：<nav> 和 <main>。
+
+    2026-12-05 實測：逐字稿 <section> 原本放在 </main> 之後，成了第三個
+    flex item。桌面斷點 body{display:flex} 下，<main> 被壓成 width=0，
+    逐字稿區反而佔滿左側，摘要欄位只剩一個字寬。
+
+    順序是 nav → main（窄螢幕目錄要置頂，見 test_nav_is_sibling_before_main）。
+
+    守的突變：把逐字稿移出 main → 這條紅。
+    """
+    import tempfile
+
+    from youtube_summary.render_html import render_html
+
+    summary = _summary([_chapter(1)])
+    meta = _meta()
+
+    html = (render_html(summary, meta, outdir=tempfile.mkdtemp())).read_text(encoding="utf-8")
+
+    tags = _body_top_level_tags(html)
+    assert tags == ["nav", "main"], (
+        f"body 應只有 nav + main 兩個直接子元素，實際 {tags}"
+    )
+    # 逐字稿必須真的被渲染（不是因為沒渲染才剛好只有兩個子元素）
+    assert 'id="transcript"' in html, "逐字稿區沒有渲染，這條測試失去意義"
+
+
+def test_transcript_section_is_inside_main():
+    """逐字稿區必須在 <main> 裡面，不能是 body 的直接子元素。"""
+    import tempfile
+
+    from youtube_summary.render_html import render_html
+
+    summary = _summary([_chapter(1)])
+    meta = _meta()
+
+    html = (render_html(summary, meta, outdir=tempfile.mkdtemp())).read_text(encoding="utf-8")
+
+    # 從 <body> 之後開始搜尋：<style> 的註解裡也有 "<main>" 字樣
+    # （描述版面規則時寫的），直接 find("<main>") 會撞到它。
+    body_at = html.find("<body>")
+    assert body_at > 0, "找不到 body"
+
+    main_start = html.find("<main>", body_at)
+    main_end = html.find("</main>", body_at)
+    transcript_start = html.find('<section id="transcript"', body_at)
+
+    assert main_start > 0 and main_end > 0 and transcript_start > 0, "缺少必要結構"
+    assert main_start < transcript_start < main_end, (
+        "逐字稿 section 必須在 main 之內"
+    )
+
+
+def test_body_top_level_parser_handles_void_and_script():
+    """結構解析器不能把 void 元素或 script 內容當成容器。
+
+    Haiku 盲審指出：用正則數 depth 時，`<br>`、`<hr>`、`<img>`（無斜線）
+    或 script 內含 `a<b` 都會讓正確結構被判紅。
+
+    守的突變：改回正則數 depth → 這條紅。
+    """
+    cases = [
+        ("<body><nav></nav><main></main></body>", ["nav", "main"]),
+        ("<body><nav></nav><main><br><img src=x><hr></main></body>", ["nav", "main"]),
+        ("<body><nav></nav><main><script>var a = 1 < 2;</script></main></body>",
+         ["nav", "main"]),
+        ("<body><nav></nav><main><br/></main></body>", ["nav", "main"]),
+        ("<body><nav></nav><main></main><section id=t></section></body>",
+         ["nav", "main", "section"]),
+        # 2026-12-05 Haiku 盲審補的案例：void 元素「之後」還有頂層元素。
+        # 前一組的 void 全在 main 內部，正則版的深度漂移會被內層吸收，
+        # 所以突變 SURVIVED。這兩個把 void 放在頂層之間，漂移就會外顯。
+        ("<body><main><br></main><section id=t></section></body>",
+         ["main", "section"]),
+        # 頂層 <br> 在 DOM 裡**確實是** body 的直接子元素，計入 top。
+        # 不計入會讓「插 <br> 在 nav 與 main 之間」的突變 SURVIVED
+        # （Chrome 實測 1440px 下 main 被推開 40px）。
+        ("<body><nav></nav><br><main></main></body>", ["nav", "br", "main"]),
+        # 非 void 的自閉合寫法：瀏覽器仍視為元素
+        ('<body><nav></nav><main></main><section id="t"/></body>',
+         ["nav", "main", "section"]),
+        # script 內含會干擾正則的比較運算
+        ('<body><nav></nav><main><script>if (a<b && c>d) {}</script></main></body>',
+         ["nav", "main"]),
+    ]
+    for html, expect in cases:
+        got = _body_top_level_tags(html)
+        assert got == expect, f"{html[:50]} → 期望 {expect}，實際 {got}"
+
+
+def test_chapter_summary_is_escaped():
+    """章節摘要裡的 HTML 標籤必須被轉義，不能原樣輸出。
+
+    Haiku 盲審指出 _build_chapter_section 的 `<p>{zh}</p>` 沒有轉義。
+    LLM 若吐出 `<br>` 或 `<b`，會改動輸出結構（也會讓結構測試誤判）。
+
+    守的突變：把 _escape_html(zh) 改回 zh → 這條紅。
+    """
+    import tempfile
+
+    from youtube_summary.render_html import render_html
+
+    ch = _chapter(1, zh="前段<br>中段<b>粗體</b>後段")
+    summary = _summary([ch])
+    meta = _meta()
+
+    html = (render_html(summary, meta, outdir=tempfile.mkdtemp())).read_text(encoding="utf-8")
+
+    assert "<br>中段" not in html, "摘要裡的 <br> 沒有被轉義"
+    assert "&lt;br&gt;" in html, "應輸出轉義後的 &lt;br&gt;"
+    assert "<b>粗體</b>" not in html, "摘要裡的 <b> 沒有被轉義"
+
+
+def test_tablet_nav_aligned_with_main():
+    """768–1199px 時 nav 必須跟 main 一樣置中對齊。
+
+    2026-12-05 Haiku 盲審實測：原本只有 main 有 max-width，nav 是全寬
+    1136px 靠左（1199px 時 main 是 760px 置中），視覺上錯位。
+
+    守的突變：把 CSS 的 `nav { max-width: 760px; margin: 0 auto; }` 拿掉
+    → 這條紅。
+    """
+    import re
+    import tempfile
+
+    from youtube_summary.render_html import render_html
+
+    summary = _summary([_chapter(1)])
+    meta = _meta()
+
+    html = (render_html(summary, meta, outdir=tempfile.mkdtemp())).read_text(encoding="utf-8")
+
+    # 抓 768-1199 那個 media query 區塊。
+    # 表頭放寬成「含 768px 與 1199px 的第一個 {」，避免 CSS 被排版成
+    # 兩行時誤報（Haiku 盲審實測：原本的寫法拆行就假紅，Chrome 其實是對齊的）。
+    m = re.search(
+        r"@media[^{]*768px[^{]*1199px[^{]*\{(.*?)\n\}",
+        html, re.S,
+    )
+    assert m, "找不到平板斷點的 media query"
+    block = m.group(1)
+
+    # 兩個屬性都要驗：只驗 max-width 會讓「拿掉 margin: 0 auto」的突變
+    # SURVIVED（Chrome 實測 1199px：nav x=24 vs main x=219.5，錯位 195px）。
+    for sel in ("main", "nav"):
+        rule = re.search(rf"{sel}\s*\{{([^}}]*)\}}", block)
+        assert rule, f"{sel} 不在平板斷點的規則裡"
+        body = rule.group(1)
+        assert re.search(r"max-width:\s*760px", body), f"{sel} 缺少 max-width: 760px"
+        assert re.search(r"margin:\s*0\s+auto", body), (
+            f"{sel} 缺少 margin: 0 auto，會與另一個元素錯位"
+        )

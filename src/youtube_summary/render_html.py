@@ -78,7 +78,7 @@ def _build_chapter_section(chapter: dict, idx: int) -> str:
         f'<section id="ch-{idx:02d}">',
         f"<h2>{title}</h2>",
         f'<time datetime="{_fmt_iso_duration(start)}">{fmt_time(start)}</time>',
-        f"<p>{zh}</p>",
+        f"<p>{_escape_html(zh)}</p>",
     ]
 
     if not is_chinese_chapter(chapter):
@@ -198,7 +198,11 @@ figcaption { font-size: 0.875rem; color: var(--fg-subtle); }
 
 /* 響應式：平板 768–1199px */
 @media (min-width: 768px) and (max-width: 1199px) {
+    /* nav 也要跟 main 一樣置中對齊（2026-12-05 實測）。
+       原本只有 main 有 max-width，nav 是全寬 1136px 靠左，
+       視覺上目錄與內文錯位。 */
     main { max-width: 760px; margin: 0 auto; }
+    nav { max-width: 760px; margin: 0 auto; }
 }
 
 /* 響應式：桌面 ≥ 1200px，兩欄佈局。
@@ -292,6 +296,11 @@ def render_html(summary: dict, meta: dict,
         f"<style>{css}</style>" +
         "</head>",
         "<body>",
+        # 目錄放在 <main> 之前（2026-12-05 修正）。桌面上靠 order 排列
+        # （nav order:1、main order:2），順序不影響兩欄版面；窄螢幕沒有
+        # flex，DOM 順序就是視覺順序 —— nav 在後的話，手機要捲過整份
+        # 逐字稿（實測 25,000px）才看得到目錄。
+        toc,
         "<main>",
     ]
 
@@ -305,16 +314,16 @@ def render_html(summary: dict, meta: dict,
     for i, chapter in enumerate(chapters):
         html_parts.append(_build_chapter_section(dict(chapter), i + 1))
     html_parts.append("</article>")
-    html_parts.append("</main>")
-    # 目錄放在 <main> 之後，成為 body 的第二個直接子元素：
-    # 桌面斷點的 body{display:flex} 才會把它排成左欄（order:1），
-    # 內文（order:2）在右。包在 main 裡的話 nav 不是 flex 項目，
-    # sticky 與欄寬都不作用，Chrome 上就是目錄擠在內文上方。
-    html_parts.append(toc)
 
+    # 逐字稿附錄必須在 </main> 之前（2026-12-05 修正）。
+    # body{display:flex} 的 flex item 是 body 的「直接子元素」；放在 </main>
+    # 之後就成了第三個 flex item，實測在 1440px 下 <main> 被壓成 width=0、
+    # 逐字稿區反而佔滿左側 1057px，摘要欄位只剩一個字的寬度。
     transcript = _render_transcript(summary)
     if transcript:
         html_parts.append(transcript)
+
+    html_parts.append("</main>")
     html_parts.append("</body>")
     html_parts.append("</html>")
 
