@@ -844,3 +844,35 @@ def test_required_mb_scales_with_duration():
     assert _required_mb_for(5940) == 1188, "99 分鐘"
     assert _required_mb_for(8880) == 1776, "148 分鐘"
     assert _required_mb_for(100 * 3600) == 8000, "超長影片封頂 8000"
+
+
+# ── 錯誤訊息要印到 stderr（2026-12-05） ──────────────
+
+def test_cli_error_is_printed_to_stderr():
+    """CLIError 的處理路徑必須印到 stderr，不只寫 failures.jsonl。
+
+    2026-12-05 實測：142 分鐘影片沒加 --yes 時，程式記錄了
+    「請加入 --yes 繼續」但沒印出來，使用者只看到「跑了一下、退出碼 1」。
+    唯一能告訴他怎麼辦的訊息藏在他不會去看的 JSONL 裡。
+
+    不跑整個 main()：它會先經過 enforce_local_only（只允許白名單根目錄），
+    pytest 的 tmp_path 進不去。這裡驗的是 except 區塊的實際行為。
+
+    守的突變：把 except CLIError 的 print 拿掉 → 這條紅。
+    """
+    import inspect
+
+    from youtube_summary import cli
+
+    src = inspect.getsource(cli.main)
+    # 找到 except CLIError 到 return 1 之間，必須有 print(..., file=sys.stderr)
+    m = __import__("re").search(
+        r"except CLIError as e:(.*?)return 1", src, __import__("re").S
+    )
+    assert m, "找不到 except CLIError 區塊"
+    block = m.group(1)
+
+    assert "record_failure" in block, "仍要寫 failures.jsonl"
+    assert "print(" in block and "sys.stderr" in block, (
+        f"except CLIError 必須印到 stderr，實際區塊：{block!r}"
+    )

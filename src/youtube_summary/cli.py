@@ -610,11 +610,16 @@ def main(argv=None) -> int:
         succeeded = True
     except CLIError as e:
         record_failure(base_dir, args.url, video_id, str(e), e.kind)
+        # 也要印出來（2026-12-05）。原本只寫進 failures.jsonl，使用者看到的是
+        # 「跑了一下、什麼都沒產出、退出碼 1」，而「請加入 --yes 繼續」這種
+        # 唯一能告訴他怎麼辦的訊息，藏在他不會去看的 JSONL 裡。
+        print(f"錯誤：{e}", file=sys.stderr)
         return 1
     except FetchError as e:
         # R2：FetchError 帶有 kind（例如 symlink_escape）。它不繼承 CLIError，
         # 若落到下面的 Exception 分支會被記成 "unknown"，使用者分不出攻擊與未知錯誤。
         record_failure(base_dir, args.url, video_id, str(e), e.kind)
+        print(f"錯誤（{e.kind}）：{e}", file=sys.stderr)
         return 1
     except Exception as e:
         # 寬恕地接住是為了讓 CLI 有友善的結束碼，但 bug 不能被靜默：
