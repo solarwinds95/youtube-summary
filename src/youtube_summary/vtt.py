@@ -476,6 +476,7 @@ def to_taiwan(text: str, source_lang: str) -> str:
     呼叫端的責任：非中文來源（en / ja / de…）要先自行跳過，別把英文丟進來
     —— s2twp 對英文雖然原樣輸出，但沒必要多跑一次 subprocess。
     cli._to_taiwan_transcript / _to_taiwan_meta 都用 is_chinese_lang 擋掉了。
-    whisper 路線（transcribe.py:298）固定傳 "zh"，不受影響。
+    whisper 路線（transcribe.py）會把偵測值當 source_lang 傳進來，
+    只有偵測為 "zh" 的段才呼叫本函式。
     """
     return _to_taiwan_opencc(text)

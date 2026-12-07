@@ -598,8 +598,10 @@ def test_pcm_intermediate_removed_after_segmented_transcribe(tmp_path, monkeypat
 
     # 讓 _transcribe_one 不真的跑 whisper，只回固定結果
     monkeypatch.setattr(T, "_transcribe_one",
-                        lambda seg, i, sec, vocab: [{"start": i * sec, "end": i * sec + 1,
-                                                      "text": f"s{i}"}])
+                        lambda seg, i, sec, vocab, language=None: (
+                            [{"start": i * sec, "end": i * sec + 1, "text": f"s{i}"}],
+                            "zh",
+                        ))
     monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
     monkeypatch.setattr(T, "_is_silent", lambda p: False)
 
@@ -607,3 +609,341 @@ def test_pcm_intermediate_removed_after_segmented_transcribe(tmp_path, monkeypat
 
     assert rows, "應該有轉錄結果"
     assert not pcm.exists(), "_pcm.wav 應該在轉錄完後被刪除"
+
+
+# ── 工單 10 新增：whisper 參數化 + 逐段偵測 ──
+
+
+def test_resolve_whisper_model_explicit_wins(monkeypatch):
+    """守 MUTATE: resolve_whisper_model 明確參數優先。"""
+    from youtube_summary.transcribe import resolve_whisper_model
+    monkeypatch.setenv("YT_WHISPER_MODEL", "env-model")
+    assert resolve_whisper_model("explicit-model") == "explicit-model"
+
+
+def test_resolve_whisper_model_env_var(monkeypatch):
+    """守 MUTATE: resolve_whisper_model 環境變數層。"""
+    from youtube_summary.transcribe import resolve_whisper_model
+    monkeypatch.delenv("YT_WHISPER_MODEL", raising=False)
+    assert resolve_whisper_model() is not None
+    monkeypatch.setenv("YT_WHISPER_MODEL", "env-model")
+    assert resolve_whisper_model() == "env-model"
+
+
+def test_resolve_whisper_model_default(monkeypatch):
+    """守 MUTATE: resolve_whisper_model 三者皆無回預設。"""
+    from youtube_summary.transcribe import resolve_whisper_model
+    monkeypatch.delenv("YT_WHISPER_MODEL", raising=False)
+    assert resolve_whisper_model() == "mlx-community/whisper-large-v3-turbo"
+
+
+def test_run_whisper_passes_model_and_language(monkeypatch):
+    """守 MUTATE: _run_whisper 將 model 與 language 傳進 subprocess argv。"""
+    from youtube_summary import transcribe as T
+    captured = {}
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        stdout = '{"language": "zh", "segments": []}'
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return FakeProc()
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    T._run_whisper(__import__("pathlib").Path("/x.wav"), "prompt", language="zh")
+    cmd = captured["cmd"]
+    # argv: [py, -c, script, seg, prompt, model, language]
+    assert cmd[3] == "/x.wav"
+    assert cmd[4] == "prompt"
+    assert cmd[5] == T.resolve_whisper_model()
+    assert cmd[6] == "zh"
+
+
+def test_mlx_asr_script_uses_path_or_hf_repo():
+    """守 MUTATE: A1_no_repo_arg。
+
+    _MLX_ASR_SCRIPT 必須真的把 model 傳給 mlx_whisper（path_or_hf_repo），
+    而不是只用 argv 收下卻不用。否則 whisper 會退回 tiny。
+    """
+    from youtube_summary import transcribe as tr
+
+    assert "path_or_hf_repo=model" in tr._MLX_ASR_SCRIPT, (
+        "字串沒有把 model 傳給 mlx_whisper（F11：預設是 whisper-tiny）"
+    )
+
+
+def test_mlx_asr_script_language_is_parameterized():
+    """守 MUTATE: A4_script_lang_hardcoded。
+
+    字串裡的 language 必須是變數（可參數化），不是寫死的 "zh"。
+    呼應 F13：寫死 zh 讓 ja/ko 也被當中文。
+    """
+    from youtube_summary import transcribe as tr
+
+    script = tr._MLX_ASR_SCRIPT
+    assert "language=lang" in script or "language=lang or None" in script, (
+        f"字串裡的 language 不是參數：{script[:300]}"
+    )
+    assert 'language="zh"' not in script, (
+        "字串把 language 寫死成 zh（F13 重現）"
+    )
+
+
+def test_run_whisper_returns_dict_with_language(monkeypatch):
+    """守 MUTATE: _run_whisper 回傳 {"language", "segments"}。"""
+    from youtube_summary import transcribe as T
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        stdout = '{"language": "zh", "segments": [{"start": 0.0, "end": 1.0, "text": "hi"}]}'
+
+    def fake_run(cmd, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    result = T._run_whisper(__import__("pathlib").Path("/x.wav"), "prompt", language="zh")
+    assert result["language"] == "zh"
+    assert len(result["segments"]) == 1
+    assert result["segments"][0]["text"] == "hi"
+
+
+def test_run_whisper_language_none_becomes_empty_string(monkeypatch):
+    """守 MUTATE: _run_whisper language=None 傳 "" 給 subprocess。"""
+    from youtube_summary import transcribe as T
+    captured = {}
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        stdout = '{"language": "", "segments": []}'
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return FakeProc()
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    T._run_whisper(__import__("pathlib").Path("/x.wav"), "prompt", language=None)
+    assert captured["cmd"][6] == ""  # language or "" → ""
+
+
+def test_transcribe_one_returns_tuple(monkeypatch):
+    """守 MUTATE: _transcribe_one 每個 return 路徑都是 (list, str) 二元組。"""
+    from youtube_summary import transcribe as T
+    from pathlib import Path
+
+    # silent 路徑
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: True)
+    result = T._transcribe_one(Path("/x.wav"), 0, 600)
+    assert isinstance(result, tuple) and len(result) == 2
+    assert result == ([], "")
+
+    # no-text 路徑：whisper 回傳空 segments
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+    captured = {}
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        stdout = '{"language": "en", "segments": []}'
+
+    def fake_run(cmd, **kwargs):
+        captured["cmd"] = cmd
+        return FakeProc()
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    result = T._transcribe_one(Path("/x.wav"), 0, 600, language="en")
+    assert isinstance(result, tuple) and len(result) == 2
+    assert result == ([], "en")
+
+
+def test_transcribe_one_silent_returns_empty_and_empty_lang(monkeypatch):
+    """守 MUTATE: _transcribe_one 靜音段回 ([], "")。"""
+    from youtube_summary import transcribe as T
+    from pathlib import Path
+
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: True)
+    rows, lang = T._transcribe_one(Path("/x.wav"), 0, 600)
+    assert rows == []
+    assert lang == ""
+
+
+def test_transcribe_one_no_text_returns_detected(monkeypatch):
+    """守 MUTATE: _transcribe_one 無文字時仍回傳 detected lang。"""
+    from youtube_summary import transcribe as T
+    from pathlib import Path
+
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        stdout = '{"language": "ja", "segments": []}'
+
+    def fake_run(cmd, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    rows, lang = T._transcribe_one(Path("/x.wav"), 0, 600)
+    assert rows == []
+    assert lang == "ja"
+
+
+def test_transcribe_one_applies_taiwan_only_for_zh(monkeypatch):
+    """守 MUTATE: _transcribe_one 非 zh 段不繁化（detected="en"）。"""
+    from youtube_summary import transcribe as T
+    from pathlib import Path
+
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        stdout = '{"language": "en", "segments": [{"start": 0.0, "end": 1.0, "text": "hello"}]}'
+
+    def fake_run(cmd, **kwargs):
+        return FakeProc()
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    rows, lang = T._transcribe_one(Path("/x.wav"), 0, 600, language="en")
+    assert lang == "en"
+    assert rows[0]["text"] == "hello"  # 不繁化
+
+
+def test_transcribe_one_applies_taiwan_for_zh(monkeypatch):
+    """守 MUTATE: _transcribe_one zh 段呼叫 to_taiwan。"""
+    from youtube_summary import transcribe as T
+    from pathlib import Path
+
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        def __init__(self, stdout=""):
+            self._stdout = stdout
+        @property
+        def stdout(self):
+            return self._stdout
+
+    def fake_run(cmd, **kwargs):
+        if "-c" in cmd and any("mlx_whisper" in str(c) for c in cmd):
+            return FakeProc('{"language": "zh", "segments": [{"start": 0.0, "end": 1.0, "text": "软件"}]}')
+        # opencc subprocess: 模擬 s2twp 將「软件」轉成「軟體」
+        return FakeProc("軟體")
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    rows, lang = T._transcribe_one(Path("/x.wav"), 0, 600)
+    assert lang == "zh"
+    # to_taiwan 應該把簡體「软件」轉成繁體「軟體」
+    assert rows[0]["text"] == "軟體"
+
+
+def test_transcribe_detect_returns_main_language(monkeypatch, tmp_path):
+    """守 MUTATE: transcribe_detect 回傳 (rows, detected_main_lang)。"""
+    from youtube_summary import transcribe as T
+
+    audio = tmp_path / "x.wav"
+    audio.write_bytes(b"dummy")
+    workdir = tmp_path
+
+    monkeypatch.setattr(T, "_duration_sec", lambda a: 30.0)
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+
+    call_langs = []
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        def __init__(self, stdout=""):
+            self._stdout = stdout
+        @property
+        def stdout(self):
+            return self._stdout
+
+    def fake_run(cmd, **kwargs):
+        # whisper subprocess: argv[6] 是 language
+        if "-c" in cmd and any("mlx_whisper" in str(c) for c in cmd):
+            call_langs.append(cmd[6])
+            return FakeProc('{"language": "zh", "segments": [{"start": 0.0, "end": 1.0, "text": "s"}]}')
+        # opencc subprocess: to_taiwan 呼叫
+        return FakeProc("s")
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    rows, detected = T.transcribe_detect(audio, workdir, segment_sec=600)
+    assert detected == "zh"
+    assert len(rows) >= 1
+
+
+def test_transcribe_detect_user_language_wins(monkeypatch, tmp_path):
+    """守 MUTATE: M4_user_lang_ignored。
+
+    使用者明確指定 language 時，detected_main 必須是它，
+    不是 whisper 的偵測值（spec-transcribe §5.2，使用者裁定 A1）。
+    """
+    from youtube_summary import transcribe as T
+
+    audio = tmp_path / "x.wav"
+    audio.write_bytes(b"dummy")
+    workdir = tmp_path
+
+    monkeypatch.setattr(T, "_duration_sec", lambda a: 30.0)
+    # 讓 _transcribe_one 回傳偵測值 "en"（與使用者指定的 "zh" 不同）
+    monkeypatch.setattr(
+        T,
+        "_transcribe_one",
+        lambda seg, i, sec, vocab=None, language=None: (
+            [{"start": 0.0, "end": 1.0, "text": "hello"}],
+            "en",
+        ),
+    )
+
+    rows, detected = T.transcribe_detect(audio, workdir, language="zh")
+    assert len(rows) == 1
+    assert detected == "zh", (
+        f"使用者指定 zh 時 detected_main 必須是 zh，實際 {detected!r}"
+    )
+
+
+def test_transcribe_wrapper_returns_only_rows(monkeypatch, tmp_path):
+    """守 MUTATE: transcribe() 只回 rows，不包含語言。"""
+    from youtube_summary import transcribe as T
+
+    audio = tmp_path / "x.wav"
+    audio.write_bytes(b"dummy")
+    workdir = tmp_path
+
+    monkeypatch.setattr(T, "_duration_sec", lambda a: 30.0)
+    monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
+    monkeypatch.setattr(T, "_is_silent", lambda p: False)
+
+    class FakeProc:
+        returncode = 0
+        stderr = ""
+        def __init__(self, stdout=""):
+            self._stdout = stdout
+
+        @property
+        def stdout(self):
+            return self._stdout
+
+    def fake_run(cmd, **kwargs):
+        if "-c" in cmd and any("mlx_whisper" in str(c) for c in cmd):
+            return FakeProc('{"language": "zh", "segments": [{"start": 0.0, "end": 1.0, "text": "hi"}]}')
+        # opencc subprocess: to_taiwan 呼叫
+        return FakeProc("hi")
+
+    monkeypatch.setattr(T.subprocess, "run", fake_run)
+    rows = T.transcribe(audio, workdir)
+    assert isinstance(rows, list)
+    assert len(rows) == 1
+    # transcribe 應只回 rows，不是 tuple
+    assert not isinstance(rows, tuple)

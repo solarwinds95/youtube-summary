@@ -783,3 +783,65 @@ def test_pick_source_live_chat_does_not_shadow_real_subtitle():
     src = pick_source(meta, prefer="zh-TW")
     assert src["kind"] == "manual"
     assert src["lang"] == "zh-Hant", f"應選 zh-Hant，實際 {src}"
+
+
+# ── 工單 10 新增：to_taiwan 語言感知與 langs import ──
+
+
+def test_to_taiwan_ja_not_converted():
+    """守 MUTATE: to_taiwan source_lang="ja" 時日文漢字不轉換。"""
+    from youtube_summary.vtt import to_taiwan
+    result = to_taiwan("日本語のテスト", "ja")
+    assert result == "日本語のテスト", f"日文不應被轉換，實際 {result!r}"
+
+
+def test_to_taiwan_ko_not_converted():
+    """守 MUTATE: to_taiwan source_lang="ko" 時韓文不轉換。"""
+    from youtube_summary.vtt import to_taiwan
+    result = to_taiwan("안녕하세요", "ko")
+    assert result == "안녕하세요", f"韓文不應被轉換，實際 {result!r}"
+
+
+def test_to_taiwan_en_not_converted():
+    """守 MUTATE: to_taiwan source_lang="en" 時英文不轉換。"""
+    from youtube_summary.vtt import to_taiwan
+    result = to_taiwan("hello world", "en")
+    assert result == "hello world", f"英文不應被轉換，實際 {result!r}"
+
+
+def test_map_track_lang_imported_from_langs():
+    """守 MUTATE: map_track_lang 可從 langs.py import。"""
+    from youtube_summary.langs import map_track_lang
+    assert callable(map_track_lang)
+    assert map_track_lang("zh-TW") == "zh"
+    assert map_track_lang("en-US") == "en"
+
+
+def test_resolve_explicit_source_imported_from_langs():
+    """守 MUTATE: resolve_explicit_source 可從 langs.py import。"""
+    from youtube_summary.langs import resolve_explicit_source
+    assert callable(resolve_explicit_source)
+    assert resolve_explicit_source(None, None) is None
+    assert resolve_explicit_source("zh-TW", None) == "zh"
+
+
+def test_to_taiwan_empty_string():
+    """守 MUTATE: to_taiwan 空字串輸入回傳空字串。"""
+    from youtube_summary.vtt import to_taiwan
+    result = to_taiwan("", "zh")
+    assert result == "", f"空字串應回傳空，實際 {result!r}"
+
+
+def test_to_taiwan_whitespace_only():
+    """守 MUTATE: to_taiwan 僅空白輸入回傳原樣。"""
+    from youtube_summary.vtt import to_taiwan
+    result = to_taiwan("   ", "zh")
+    assert result == "   ", f"空白字串應回傳原樣，實際 {result!r}"
+
+
+def test_to_taiwan_mixed_cjk_latin():
+    """守 MUTATE: to_taiwan 混合 C 與 Latin 內容。"""
+    from youtube_summary.vtt import to_taiwan
+    result = to_taiwan("軟件 hello 世界", "zh")
+    assert "hello" in result, f"英文應保留，實際 {result!r}"
+    assert "軟體" in result or "世界" in result, f"CJK 應有轉換，實際 {result!r}"

@@ -228,7 +228,8 @@ def check_existing(outdir, video_id: str, formats: list[str],
 
 from .fetch import fetch_audio, fetch_meta, fetch_subs
 from .vtt import parse_vtt, pick_source, to_taiwan
-from .transcribe import extract_vocabulary, transcribe
+from .langs import map_track_lang
+from .transcribe import extract_vocabulary, transcribe_detect
 from .chapters import split_chapters
 from . import progress
 from .render_common import is_chinese_lang
@@ -334,8 +335,13 @@ def _to_taiwan_meta(meta: dict, lang: str) -> dict:
 
 
 def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
-                       vocabulary: list[str] | None = None):
-    """依 source["kind"] 取得逐字稿，回 (transcript, provenance)。
+                       vocabulary: list[str] | None = None,
+                       source_lang: str | None = None):
+    """依 source["kind"] 取得逐字稿，回 (transcript, provenance, src_lang)。
+
+    src_lang 的來源：
+      - whisper 路線：transcribe_detect 回傳的偵測值（若使用者明給 source_lang，優先）
+      - 字幕路線：map_track_lang(lang)（寬鬆，未知 → "other"）
 
     vocabulary 只在走 whisper 時有用：那是從影片標題抽出來的英文專有名詞，
     餵給 whisper 的 initial_prompt 用。字幕來源不需要（YouTube 的字幕
@@ -343,20 +349,24 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
     """
     if whisper:
         audio = fetch_audio(url, Path(workdir))
-        transcript = transcribe(audio, Path(workdir), vocabulary=vocabulary)
-        return transcript, "whisper"
+        transcript, detected = transcribe_detect(
+            audio, Path(workdir), vocabulary=vocabulary, language=source_lang
+        )
+        return transcript, "whisper", (source_lang or detected or "auto")
 
     kind = source.get("kind")
     if kind in ("manual", "auto"):
         vtt_path = fetch_subs(url, lang, auto=(kind == "auto"), outdir=Path(workdir))
         text = vtt_path.read_text(encoding="utf-8") if vtt_path else ""
         transcript = parse_vtt(text)
-        return _to_taiwan_transcript(transcript, lang), kind
+        return _to_taiwan_transcript(transcript, lang), kind, map_track_lang(lang)
 
     if kind == "whisper":
         audio = fetch_audio(url, Path(workdir))
-        transcript = transcribe(audio, Path(workdir), vocabulary=vocabulary)
-        return transcript, "whisper"
+        transcript, detected = transcribe_detect(
+            audio, Path(workdir), vocabulary=vocabulary, language=source_lang
+        )
+        return transcript, "whisper", (source_lang or detected or "auto")
 
     raise CLIError(f"不支援的字幕來源：{kind}")
 
@@ -400,9 +410,10 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     )
     # 從標題抽英文專有名詞，給 whisper 當 initial_prompt。標題幾乎一定會
     # 提到主要公司或產品，那正是 ASR 最容易聽錯的部分。
-    transcript, _provenance = acquire_transcript(
+    transcript, _provenance, _src_lang = acquire_transcript(
         source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False),
         vocabulary=extract_vocabulary(str(meta.get("title", ""))),
+        source_lang=_opt(opts, "source_lang", None),
     )
     progress.note(f"{len(transcript)} 段逐字稿")
 
@@ -461,8 +472,9 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
     source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
     meta = _to_taiwan_meta(meta, chosen_lang)
-    transcript, provenance = acquire_transcript(
-        source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False)
+    transcript, provenance, _src_lang = acquire_transcript(
+        source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False),
+        source_lang=_opt(opts, "source_lang", None),
     )
 
     chapters = split_chapters(meta, transcript)

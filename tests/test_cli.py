@@ -281,13 +281,16 @@ def test_acquire_transcript_whisper_flag_forces_whisper(monkeypatch, tmp_path):
     """whisper=True 時，忽略 source kind，強制走 whisper。"""
     called = []
     monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: called.append("audio") or (tmp_path / "a.wav"))
-    monkeypatch.setattr(cli, "transcribe", lambda *a, **k: called.append("transcribe") or [{"start": 0.0, "end": 1.0, "text": "x"}])
+    monkeypatch.setattr(cli, "transcribe_detect",
+                        lambda *a, **k: called.append("detect") or (
+                            [{"start": 0.0, "end": 1.0, "text": "x"}], "zh"))
     monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: called.append("subs") or None)
 
     source = {"kind": "manual"}
-    transcript, provenance = cli.acquire_transcript(source, "url", "zh-TW", tmp_path, True)
+    transcript, provenance, src_lang = cli.acquire_transcript(source, "url", "zh-TW", tmp_path, True)
     assert provenance == "whisper"
-    assert "audio" in called and "transcribe" in called
+    assert src_lang
+    assert "audio" in called and "detect" in called
     assert "subs" not in called
 
 def test_acquire_transcript_manual_uses_subs(monkeypatch, tmp_path):
@@ -299,8 +302,9 @@ def test_acquire_transcript_manual_uses_subs(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "fetch_subs", lambda url, lang, auto, outdir: seen.update(auto=auto) or vtt)
     monkeypatch.setattr(cli, "parse_vtt", lambda t: [{"start": 1.0, "end": 2.0, "text": "hello"}])
 
-    transcript, provenance = cli.acquire_transcript({"kind": "manual"}, "url", "zh-TW", tmp_path, False)
+    transcript, provenance, src_lang = cli.acquire_transcript({"kind": "manual"}, "url", "zh-TW", tmp_path, False)
     assert provenance == "manual"
+    assert src_lang == "zh"          # map_track_lang("zh-TW") -> "zh"
     assert seen["auto"] is False
     assert len(transcript) == 1
 
@@ -311,6 +315,54 @@ def test_acquire_transcript_auto_passes_auto_true(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
     cli.acquire_transcript({"kind": "auto"}, "url", "zh-TW", tmp_path, False)
     assert seen["auto"] is True
+
+
+
+def test_acquire_transcript_returns_three_tuple_whisper(monkeypatch, tmp_path):
+    """守 MUTATE: acquire_returns_two_tuple。
+
+    whisper 路線必須回 3-tuple (transcript, provenance, src_lang)。
+    """
+    called = []
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: called.append("audio") or (tmp_path / "a.wav"))
+    monkeypatch.setattr(cli, "transcribe_detect",
+                        lambda a, w, vocabulary=None, language=None: (
+                            [{"start": 0.0, "end": 1.0, "text": "hi"}], "zh"))
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: called.append("subs") or None)
+
+    out = cli.acquire_transcript({"kind": "whisper"}, "url", "zh-TW", tmp_path, True)
+    assert len(out) == 3
+    transcript, provenance, src_lang = out
+    assert provenance == "whisper"
+    assert src_lang == "zh"
+
+
+def test_acquire_transcript_manual_returns_src_lang(monkeypatch, tmp_path):
+    """守 MUTATE: manual_src_lang_missing。
+
+    字幕路線的 src_lang 來自 map_track_lang(lang)，不是直接回 lang。
+    """
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
+    monkeypatch.setattr(cli, "_to_taiwan_transcript", lambda t, l: t)
+
+    _, _, src_lang = cli.acquire_transcript(
+        {"kind": "manual"}, "url", "zh-TW", tmp_path, False)
+    assert src_lang == "zh"          # map_track_lang("zh-TW") -> "zh"
+
+
+def test_acquire_transcript_unknown_track_lang_is_other(monkeypatch, tmp_path):
+    """守 MUTATE: unknown_track_raises。
+
+    未知字幕軌語言用 map_track_lang 的寬鬆規則回 "other"，不拋錯。
+    """
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
+    monkeypatch.setattr(cli, "_to_taiwan_transcript", lambda t, l: t)
+
+    _, _, src_lang = cli.acquire_transcript(
+        {"kind": "manual"}, "url", "xx-YY", tmp_path, False)
+    assert src_lang == "other"
 
 
 def test_acquire_transcript_rejects_description_kind():
@@ -360,9 +412,10 @@ def test_main_passes_source_lang_not_user_preference(monkeypatch, tmp_path):
     monkeypatch.setattr(cli, "pick_source",
                         lambda m, prefer="auto": {"kind": "manual", "lang": "en"})
 
-    def spy_acquire(source, url, lang, workdir, whisper, vocabulary=None):
+    def spy_acquire(source, url, lang, workdir, whisper, vocabulary=None,
+                    source_lang=None):
         seen["lang"] = lang
-        return ([{"start": 0.0, "end": 10.0, "text": "hi"}], "manual")
+        return ([{"start": 0.0, "end": 10.0, "text": "hi"}], "manual", None)
 
     monkeypatch.setattr(cli, "acquire_transcript", spy_acquire)
     monkeypatch.setattr(
@@ -657,10 +710,11 @@ def test_acquire_transcript_manual_converts_to_traditional(monkeypatch, tmp_path
                         lambda t: [{"start": 0.0, "end": 1.0, "text": "资本"}])
     monkeypatch.setattr(cli, "to_taiwan", lambda t, l: t.replace("资", "資"))
 
-    transcript, provenance = cli.acquire_transcript(
+    transcript, provenance, src_lang = cli.acquire_transcript(
         {"kind": "manual"}, "url", "zh", tmp_path, False
     )
     assert provenance == "manual"
+    assert src_lang == "zh"          # map_track_lang("zh") -> "zh"
     assert transcript[0]["text"] == "資本", (
         f"字幕路線必須轉繁，實際 {transcript[0]['text']!r}"
     )

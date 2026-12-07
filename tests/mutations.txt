@@ -23,9 +23,9 @@ src/youtube_summary/vtt.py|    cues.sort(key=lambda c: c["start"])|    pass
 # ── vtt: pick_source 四種來源 ──
 src/youtube_summary/vtt.py|    if subtitle_langs:|    if False:
 src/youtube_summary/vtt.py|    if auto_langs:|    if False:
-src/youtube_summary/vtt.py|    if isinstance(description, str) and len(description) > 200:|    if False:
+# [已失效 2026-12-06] description 截斷功能已移除（vtt.py:343 起 docstring 說明它不是文字來源）
 # ── vtt: to_taiwan ──
-src/youtube_summary/vtt.py|    if source_lang in ("zh-TW", "zh-Hant"):|    if False:
+# [已失效 2026-12-06] 此跳過邏輯已於 2026-12-03 反轉（vtt.py:466 起說明標籤不可信）
 src/youtube_summary/vtt.py|    if result.returncode != 0:|    if False:
 # ── 合併時保留雙方內容（Haiku 第 4 輪）──
 src/youtube_summary/vtt.py|        tail_words = _words_with_spans(cue["text"])[overlap:]|        tail_words = []
@@ -58,11 +58,11 @@ src/youtube_summary/fetch.py|    target = downloaded.with_name(downloaded.stem +
 src/youtube_summary/transcribe.py|return _silence_ratio(seg) >= 0.9|return _silence_ratio(seg) >= 1.01
 src/youtube_summary/transcribe.py|return _silence_ratio(seg) >= 0.9|return False
 src/youtube_summary/transcribe.py|"-segment_time", str(segment_sec)|"-segment_time", "60"
-src/youtube_summary/transcribe.py|out.extend(_transcribe_one(seg, i, segment_sec))|out.extend(_transcribe_one(seg, max(i-1,0), segment_sec))
+src/youtube_summary/transcribe.py|out.extend(_transcribe_one(seg, i, segment_sec, vocabulary))|out.extend(_transcribe_one(seg, max(i-1,0), segment_sec, vocabulary))
 src/youtube_summary/transcribe.py|{"start": offset + r["start"],|{"start": r["start"],
 src/youtube_summary/transcribe.py|["ffmpeg", "-i", str(audio), "-ar", "16000", "-ac", "1",|["ffmpeg", "-i", str(audio), "-ar", "8000", "-ac", "1",
 src/youtube_summary/transcribe.py|if probe.returncode != 0:|if False:
 src/youtube_summary/transcribe.py|raise NoAudioTrack(f"檔案無音軌：{audio.name}")|raise TranscribeError(f"檔案無音軌：{audio.name}")
 src/youtube_summary/transcribe.py|raise NoAudioTrack(f"檔案無音軌：{seg.name}")|raise TranscribeError(f"檔案無音軌：{seg.name}")
 src/youtube_summary/transcribe.py|if not any(r["text"].strip() for r in rows):|if any(r["text"].strip() for r in rows):
-src/youtube_summary/transcribe.py|            out.extend(_transcribe_one(seg, i, segment_sec))|            _t = _transcribe_one(seg, i, segment_sec)\n            for _x in _t: _x["text"] = ""\n            out.extend(_t)
+src/youtube_summary/transcribe.py|            out.extend(_transcribe_one(seg, i, segment_sec, vocabulary))|            _t = _transcribe_one(seg, i, segment_sec, vocabulary)\n            for _x in _t: _x["text"] = ""\n            out.extend(_t)

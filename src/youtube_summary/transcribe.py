@@ -7,8 +7,8 @@ provenance 標記由呼叫端負責；本模組只保證回傳結構不含 prove
 from __future__ import annotations
 
 import json
-import re
 import os
+import re
 import subprocess
 from pathlib import Path
 
@@ -32,15 +32,34 @@ _MLX_ASR_SCRIPT = '''
 import json, sys
 import mlx_whisper
 prompt = sys.argv[2] if len(sys.argv) > 2 else ""
-r = mlx_whisper.transcribe(sys.argv[1], language="zh",
+model = sys.argv[3]
+lang = sys.argv[4]
+r = mlx_whisper.transcribe(sys.argv[1], path_or_hf_repo=model,
+                           language=lang or None,
                            initial_prompt=prompt or None)
 out = [{"start": s["start"], "end": s["end"], "text": s["text"]} for s in r.get("segments", [])]
-print(json.dumps(out, ensure_ascii=False))
+print(json.dumps({"language": r.get("language") or "", "segments": out}, ensure_ascii=False))
 '''
 
+DEFAULT_WHISPER_MODEL = "mlx-community/whisper-large-v3-turbo"
+_WHISPER_TIMEOUT_SEC = 600
 
-def _build_initial_prompt(vocabulary: list[str]) -> str:
+
+def resolve_whisper_model(explicit: str | None = None) -> str:
+    """明確參數 > 環境變數 YT_WHISPER_MODEL > 預設。三層優先序。"""
+    if explicit:
+        return explicit
+    env = os.environ.get("YT_WHISPER_MODEL", "").strip()
+    if env:
+        return env
+    return DEFAULT_WHISPER_MODEL
+
+
+def _build_initial_prompt(vocabulary: list[str], language: str | None = None) -> str:
     """組 whisper 的 initial_prompt。
+
+    language 為 None/""/en/de/fr/nl 時不給語言基底（中立，只給詞彙）；
+    zh/ja/ko 時給對應語言的提示句。
 
     whisper 沒有 zh-tw 語言碼，繁體字形只能靠 prompt 引導；這是 MEMORY.md
     記載的既有做法，但先前只寫在 CLI 參數裡，程式路徑完全沒用。
@@ -50,7 +69,15 @@ def _build_initial_prompt(vocabulary: list[str]) -> str:
     Gemini 聽成 Germanai 這類錯誤。實測 Germanai、MASKER、DiMai 三個
     錯字都是這樣來的，摘要模型照抄，讀者看到的是錯的人名。
     """
-    base = "以下是繁體中文的對話內容，請使用繁體中文輸出。"
+    if language == "zh":
+        base = "以下是繁體中文的對話內容，請使用繁體中文輸出。"
+    elif language == "ja":
+        base = "以下は日本語の対話内容です。"
+    elif language == "ko":
+        base = "다음은 한국어 대화 내용입니다."
+    else:
+        # None, "", en/de/fr/nl: 中立，不給語言基底句
+        base = ""
     words = [w.strip() for w in vocabulary if w and w.strip()]
     if not words:
         return base
@@ -83,17 +110,19 @@ def extract_vocabulary(title: str) -> list[str]:
     return sorted(set(_VOCAB_RE.findall(title or "")))
 
 
-def _run_whisper(seg: Path, initial_prompt: str = "") -> list[dict]:
-    """對單一分段跑 mlx_whisper，回傳該段內相對時間的 rows。
+def _run_whisper(seg: Path, initial_prompt: str = "",
+                 language: str | None = None) -> dict:
+    """對單一分段跑 mlx_whisper，回傳 {"language": str, "segments": list[dict]}。
 
-    每行：{"start": float, "end": float, "text": str}，時間為相對於該段開頭的秒數。
+    language 為 None 或 "" 時讓 whisper 自動偵測。
+    模型由 resolve_whisper_model() 決定（明確 > 環境變數 > 預設）。
     """
     py = _mlx_asr_python()
+    model = resolve_whisper_model()
     result = subprocess.run(
-        [py, "-c", _MLX_ASR_SCRIPT, str(seg), initial_prompt],
-        capture_output=True,
-        text=True,
-        timeout=600,
+        [py, "-c", _MLX_ASR_SCRIPT, str(seg), initial_prompt,
+         model, language or ""],
+        capture_output=True, text=True, timeout=_WHISPER_TIMEOUT_SEC,
     )
     if result.returncode != 0:
         raise TranscribeError(
@@ -106,16 +135,21 @@ def _run_whisper(seg: Path, initial_prompt: str = "") -> list[dict]:
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     payload = lines[-1] if lines else ""
     try:
-        rows = json.loads(payload)
+        data = json.loads(payload)
     except (json.JSONDecodeError, ValueError) as exc:
         raise TranscribeError(
             f"無法解析轉錄輸出（{exc}）：stdout={result.stdout[:200]!r}"
         )
 
-    return [
-        {"start": float(r["start"]), "end": float(r["end"]), "text": str(r["text"])}
-        for r in rows
-    ]
+    detected = str(data.get("language") or "")
+    rows = data.get("segments") or []
+    return {
+        "language": detected,
+        "segments": [
+            {"start": float(r["start"]), "end": float(r["end"]), "text": str(r["text"])}
+            for r in rows
+        ],
+    }
 
 
 def _duration_sec(audio: Path) -> float:
@@ -294,39 +328,39 @@ def _has_audio_track(audio: Path) -> bool:
 
 
 def _transcribe_one(seg: Path, seg_index: int, segment_sec: int,
-                    vocabulary: list[str] | None = None) -> list[dict]:
-    """轉錄單一分段，加上時間偏移並套用 to_taiwan()。
+                    vocabulary: list[str] | None = None,
+                    language: str | None = None) -> tuple[list[dict], str]:
+    """轉錄單一分段，回傳 (rows, detected_lang)。
 
-    rows 來自 _run_whisper，時間為相對於該段開頭的秒數；
-    加上 offset = seg_index * segment_sec 後成為相對原始音檔的絕對秒數。
-    to_taiwan() 必須在時間軸偏移之前或同時做，因為合併後的整段文字
-    失去與時間的對應。
+    detected_lang 來自 whisper 回應的 language 欄位：
+    明確指定時與指定值一致，自動偵測時為該段的實際語言。
     """
     if not _has_audio_track(seg):
         raise NoAudioTrack(f"檔案無音軌：{seg.name}")
     if _is_silent(seg):
-        return []
-    rows = _run_whisper(seg, _build_initial_prompt(vocabulary or []))
+        return [], ""
+    payload = _run_whisper(
+        seg, _build_initial_prompt(vocabulary or [], language), language
+    )
+    detected = payload["language"]
+    rows = payload["segments"]
     if not any(r["text"].strip() for r in rows):
-        return []
+        return [], detected
     offset = seg_index * segment_sec
     return [
         {"start": offset + r["start"],
          "end": offset + r["end"],
-         "text": to_taiwan(r["text"], "zh")}
+         "text": to_taiwan(r["text"], detected) if detected == "zh" else r["text"]}
         for r in rows
-    ]
+    ], detected
 
 
-def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
-               vocabulary: list[str] | None = None) -> list[dict]:
-    """轉錄音檔，支援分段。
+def transcribe_detect(audio: Path, workdir: Path, segment_sec: int = 600,
+                      vocabulary: list[str] | None = None,
+                      language: str | None = None) -> tuple[list[dict], str]:
+    """與 transcribe() 相同，但額外回傳主要偵測語言。
 
-    回傳 [{"start": float, "end": float, "text": str}]，時間軸為相對
-    原始音檔的絕對秒數（分段時已加偏移）。
-
-    長度 <= segment_sec 時不分段，單段處理（start=0，end=實際長度）。
-    超過 segment_sec 時切成多段，逐段轉錄後合併。
+    多段時取第一段的偵測值（spec-transcribe §5.2）。
     """
     if segment_sec <= 0:
         raise TranscribeError("segment_sec must be positive")
@@ -350,10 +384,17 @@ def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
             segs = _split(audio, workdir, segment_sec)
             if pcm_maybe.exists() and pcm_maybe.resolve() not in {s.resolve() for s in segs}:
                 pcm_produced = pcm_maybe
+        detected_main = ""
         for i, seg in enumerate(segs):
-            out.extend(_transcribe_one(seg, i, segment_sec, vocabulary))
+            rows_i, lang_i = _transcribe_one(seg, i, segment_sec, vocabulary, language)
+            out.extend(rows_i)
+            if not detected_main and lang_i:
+                detected_main = lang_i
+        # 使用者明確指定時以它為準（spec-transcribe §5.2）
+        if language:
+            detected_main = language
     except NoAudioTrack:
-        return []
+        return [], ""
     finally:
         if len(segs) > 1:
             for seg in segs:
@@ -372,4 +413,14 @@ def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
     # 標點正規化：兩側皆為 CJK 的半形標點轉全形（在 to_taiwan 之後）
     for r in out:
         r["text"] = normalize_punct(r["text"])
-    return out
+    return out, detected_main
+
+
+def transcribe(audio: Path, workdir: Path, segment_sec: int = 600,
+               vocabulary: list[str] | None = None,
+               language: str | None = None) -> list[dict]:
+    """轉錄音檔（向後相容的介面，只回 rows）。
+
+    詳細見 transcribe_detect()。
+    """
+    return transcribe_detect(audio, workdir, segment_sec, vocabulary, language)[0]
