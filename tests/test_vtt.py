@@ -770,7 +770,7 @@ def test_pick_source_ignores_live_chat():
         "subtitles": {"live_chat": [{"ext": "json"}]},
         "automatic_captions": {},
     }
-    src = pick_source(meta, prefer="zh-TW")
+    src = pick_source(meta, source_lang="zh")
     assert src["kind"] == "whisper", f"應退回 whisper，實際 {src}"
 
 
@@ -780,7 +780,7 @@ def test_pick_source_live_chat_does_not_shadow_real_subtitle():
         "subtitles": {"live_chat": [{"ext": "json"}], "zh-Hant": [{"ext": "vtt"}]},
         "automatic_captions": {},
     }
-    src = pick_source(meta, prefer="zh-TW")
+    src = pick_source(meta, source_lang="zh")
     assert src["kind"] == "manual"
     assert src["lang"] == "zh-Hant", f"應選 zh-Hant，實際 {src}"
 
@@ -845,3 +845,98 @@ def test_to_taiwan_mixed_cjk_latin():
     result = to_taiwan("軟件 hello 世界", "zh")
     assert "hello" in result, f"英文應保留，實際 {result!r}"
     assert "軟體" in result or "世界" in result, f"CJK 應有轉換，實際 {result!r}"
+
+def test_preferred_langs_for_known_languages():
+    """守 MUTATE: preferred_table_wrong。7 種語言都有偏好表。"""
+    from youtube_summary.vtt import preferred_langs_for
+
+    assert preferred_langs_for("zh")[0] == "zh-TW"
+    assert preferred_langs_for("en") == ("en",)
+    assert preferred_langs_for("ko") == ("ko",)
+    assert preferred_langs_for("ja") == ("ja",)
+
+
+def test_preferred_langs_for_unknown_raises():
+    """守 MUTATE: unknown_lang_no_raise。未知語言必須 ValueError。"""
+    import pytest
+    from youtube_summary.vtt import preferred_langs_for
+
+    with pytest.raises(ValueError, match="未知來源語言"):
+        preferred_langs_for("xx")
+
+
+def test_pick_source_explicit_ko_does_not_fallback_to_en():
+    """守 MUTATE: strict_no_fallback_en。
+
+    這是工單的核心目的：指定 ko 時，有 en 字幕也不能拿（round3 問題 3）。
+    """
+    from youtube_summary.vtt import pick_source
+
+    meta = {"subtitles": {"en": [{}]}}
+    r = pick_source(meta, source_lang="ko")
+    assert r["kind"] == "whisper", f"不該退回 en 字幕，實際 {r}"
+    assert r["lang"] == ""
+
+
+def test_pick_source_explicit_ko_finds_ko():
+    """守 MUTATE: explicit_ignores_own_lang。指定 ko 且有 ko 字幕時要拿。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {"subtitles": {"ko": [{}], "en": [{}]}}
+    r = pick_source(meta, source_lang="ko")
+    assert r["kind"] == "manual"
+    assert r["lang"] == "ko"
+
+
+def test_pick_source_explicit_zh_prefers_zh_tw():
+    """守 MUTATE: zh_order_wrong。指定 zh 時優先 zh-TW。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {"subtitles": {"zh-Hans": [{}], "zh-TW": [{}]}}
+    r = pick_source(meta, source_lang="zh")
+    assert r["lang"] == "zh-TW"
+
+
+def test_pick_source_explicit_falls_to_auto_captions():
+    """守 MUTATE: explicit_skips_auto。manual 沒有但 auto 有時要拿 auto。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {"automatic_captions": {"ko": [{}]}}
+    r = pick_source(meta, source_lang="ko")
+    assert r["kind"] == "auto"
+    assert r["lang"] == "ko"
+
+
+def test_pick_source_explicit_unknown_lang_raises():
+    """守 MUTATE: unknown_no_raise。source_lang="xx" 要 ValueError。"""
+    import pytest
+    from youtube_summary.vtt import pick_source
+
+    with pytest.raises(ValueError, match="未知來源語言"):
+        pick_source({"subtitles": {}}, source_lang="xx")
+
+
+def test_pick_source_auto_unchanged_zh():
+    """守 MUTATE: auto_unchanged。auto 模式的 zh 行為不變。"""
+    from youtube_summary.vtt import pick_source
+
+    assert pick_source({"subtitles": {"zh-TW": [{}]}})["lang"] == "zh-TW"
+
+
+def test_pick_source_auto_unchanged_en_fallback():
+    """守 MUTATE: auto_unchanged。auto 模式仍會在只有 en 時拿 en。"""
+    from youtube_summary.vtt import pick_source
+
+    r = pick_source({"subtitles": {"en": [{}]}})
+    assert r["kind"] == "manual"
+    assert r["lang"] == "en"
+
+
+def test_pick_source_signature_has_no_prefer():
+    """守 MUTATE: prefer_not_removed。prefer 參數必須消失。"""
+    import inspect
+    from youtube_summary.vtt import pick_source
+
+    params = inspect.signature(pick_source).parameters
+    assert "prefer" not in params, f"prefer 仍在簽章：{list(params)}"
+    assert "source_lang" in params

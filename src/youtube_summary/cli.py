@@ -400,7 +400,7 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
 
     check_duration(duration_sec, _opt(opts, "yes", False))
 
-    source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
+    source = pick_source(meta, source_lang=_opt(opts, "source_lang", None))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
     meta = _to_taiwan_meta(meta, chosen_lang)
 
@@ -469,7 +469,7 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
     check_duration(int(meta.get("duration", 0) or 0),
                    bool(_opt(opts, "yes", False)))
 
-    source = pick_source(meta, prefer=_opt(opts, "lang", "zh-TW"))
+    source = pick_source(meta, source_lang=_opt(opts, "source_lang", None))
     chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
     meta = _to_taiwan_meta(meta, chosen_lang)
     transcript, provenance, _src_lang = acquire_transcript(

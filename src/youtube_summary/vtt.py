@@ -318,6 +318,26 @@ def parse_vtt(text: str) -> list[dict]:
 _PREFERRED_MANUAL_LANGS = ("zh-TW", "zh-Hant", "zh-Hans", "zh", "en")
 _PREFERRED_AUTO_LANGS = ("en", "zh-TW", "zh-Hant", "zh-Hans", "zh")
 
+
+def preferred_langs_for(source_lang: str) -> tuple[str, ...]:
+    """來源語言 → 字幕軌偏好表。未知語言拋 ValueError。
+
+    明確模式只用這張表，不退回他語（spec-transcribe §6.2）。
+    """
+    table = {
+        "zh": ("zh-TW", "zh-Hant", "zh-Hans", "zh"),
+        "en": ("en",),
+        "de": ("de",),
+        "fr": ("fr",),
+        "nl": ("nl",),
+        "ja": ("ja",),
+        "ko": ("ko",),
+    }
+    if source_lang not in table:
+        raise ValueError(f"preferred_langs_for: 未知來源語言 {source_lang!r}")
+    return table[source_lang]
+
+
 # 語言代碼形狀：2-3 字母主碼，可選 1 個區碼（zh-TW、en、zh-Hans）
 _LANG_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$")
 
@@ -332,7 +352,7 @@ def _looks_like_lang(value: str) -> bool:
     return bool(_LANG_CODE_RE.match(value))
 
 
-def pick_source(meta: dict, prefer: str = "auto") -> dict:
+def pick_source(meta: dict, source_lang: str | None = None) -> dict:
     """Select the best video source kind from available metadata.
 
     Priority order:
@@ -343,8 +363,37 @@ def pick_source(meta: dict, prefer: str = "auto") -> dict:
     說明欄（description）**不是**文字來源：作者寫的簡介資訊量不足，且時間軸是假的，
     不是影片的逐字內容。
 
-    語言偏好：中文片 zh-TW > zh-Hant > zh；英文片 en。
+    source_lang=None → 自動模式：沿用現行偏好（中文片 zh-TW > zh-Hant > zh；
+    英文片 en；有 subtitles 就用，不限制語言）。
+    source_lang 給定 → 明確模式：只選該語言的字幕軌，不退回他語，
+    都無則回 whisper（見 spec-transcribe §6.2）。
     """
+    if source_lang is not None:
+        # 明確模式：嚴格，只查該語言的偏好表（spec-transcribe §6.1、§6.2）
+        want = preferred_langs_for(source_lang)
+        sub = meta.get("subtitles") or {}
+        auto = meta.get("automatic_captions") or {}
+        sub_langs = set(sub.keys()) if isinstance(sub, dict) else set()
+        auto_langs_explicit = set(auto.keys()) if isinstance(auto, dict) else set()
+        sub_langs -= _NON_TRANSCRIPT_LANGS
+        auto_langs_explicit -= _NON_TRANSCRIPT_LANGS
+        for lang in want:
+            if lang in sub_langs:
+                return {
+                    "kind": "manual",
+                    "lang": lang,
+                    "reason": "explicit: subtitles has {lang}",
+                }
+        for lang in want:
+            if lang in auto_langs_explicit:
+                return {
+                    "kind": "auto",
+                    "lang": lang,
+                    "reason": "explicit: automatic_captions has {lang}",
+                }
+        # 沒有該語言字幕 → whisper 以 source_lang 轉錄，不退回他語
+        return {"kind": "whisper", "lang": "", "reason": "explicit: no matching track"}
+
     subtitles = meta.get("subtitles")
     auto_captions = meta.get("automatic_captions")
 
