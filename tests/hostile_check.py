@@ -90,10 +90,13 @@ def test_path_traversal_in_reported():
 
     tmp = Path(tempfile.mkdtemp())
     try:
-        # Normal path should work
-        stdout = f"extracting\n{tmp}/normal.mp4\n"
+        # Normal path should work — _reported_path 只接受真實存在的檔案，
+        # 所以必須先建檔，否則 exists() 檢查會讓它回 None（這條測試曾因此過時）
+        normal = tmp / "normal.mp4"
+        normal.write_bytes(b"x")
+        stdout = f"extracting\n{normal}\n"
         result = _reported_path(stdout, str(tmp))
-        assert result == tmp / "normal.mp4"
+        assert result == normal.resolve(), f"正常路徑應回 {normal.resolve()}，得到 {result}"
 
         # Path outside job_dir should be rejected
         evil = "/tmp/evil.mp4"
