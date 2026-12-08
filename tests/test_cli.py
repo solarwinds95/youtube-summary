@@ -124,6 +124,7 @@ def test_main_duplicate_returns_zero(monkeypatch, capsys, tmp_path):
 
 def test_main_happy_path_returns_zero(monkeypatch, tmp_path):
     """正常流程回 0。"""
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "x", "duration": 1})
     md = tmp_path / "out.md"
     md.write_text("# x", encoding="utf-8")
 
@@ -140,6 +141,7 @@ def test_main_happy_path_returns_zero(monkeypatch, tmp_path):
 
 def test_main_clierror_records_failure(monkeypatch, tmp_path):
     """run_pipeline 拋 CLIError 時，回 1 且寫 failures.jsonl。"""
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "x", "duration": 1})
 
     def boom(url, opts, tmp_dir, out_dir, **kw):
         raise cli.CLIError("測試錯誤")
@@ -233,6 +235,7 @@ def test_check_disk_space_sufficient(tmp_path):
 
 def test_main_cleans_tmp_on_success(monkeypatch, tmp_path):
     """成功跑完後 .tmp/<id> 不存在。"""
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "x", "duration": 1})
     md = tmp_path / "out.md"
     md.write_text("# x", encoding="utf-8")
     monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
@@ -248,6 +251,7 @@ def test_main_cleans_tmp_on_success(monkeypatch, tmp_path):
 
 def test_main_sweeps_tmp_on_start(monkeypatch, tmp_path):
     """main 啟動時會呼叫 _sweep_stale_tmp。"""
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "x", "duration": 1})
     called = []
     monkeypatch.setattr(cli, "enforce_local_only", lambda c, o: None)
     monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: called.append(1) or 0)
@@ -261,6 +265,7 @@ def test_main_sweeps_tmp_on_start(monkeypatch, tmp_path):
 
 def test_main_age_restricted_writes_failures(monkeypatch, tmp_path):
     """年齡限制 → 寫 failures.jsonl 且回 1。"""
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "x", "duration": 1})
 
     def boom(url, opts, tmp_dir, out_dir, **kw):
         raise cli.CLIError("影片有年齡限制", kind="age_restricted")
@@ -568,6 +573,7 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
 
     守的突變：把 make_output_dir 的日期三層拿掉或換成固定字串 → 這裡的路徑對不上，必紅。
     """
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {"id": "dQw4w9WgXcQ", "title": "x", "duration": 1})
 
     def fake_pipeline(url, opts, tmp_dir, out_dir, **kw):
         Path(out_dir).mkdir(parents=True, exist_ok=True)
