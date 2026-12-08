@@ -51,8 +51,10 @@ def build_parser() -> argparse.ArgumentParser:
                         help="不呼叫視覺模型描述畫面")
     parser.add_argument("--whisper", dest="whisper", action="store_true",
                         help="強制用本地轉錄（忽略現有字幕）")
-    parser.add_argument("--lang", dest="lang", default="zh-TW",
-                        help="偏好的字幕語言（預設 zh-TW）")
+    parser.add_argument("--source-lang", dest="source_lang", default=None,
+                        help="來源語言（zh/en/de/fr/nl/ja/ko）；不給＝自動偵測字幕軌")
+    parser.add_argument("--lang", dest="lang", default=None,
+                        help="給定即嚴格：只選該語言字幕軌，不退他語；不給＝自動（metadata 繁化仍用 zh-TW）")
     parser.add_argument("-v", "--verbose", dest="verbose", action="store_true",
                         help="詳細輸出")
     parser.add_argument("--format", dest="format", default="md",
@@ -228,7 +230,7 @@ def check_existing(outdir, video_id: str, formats: list[str],
 
 from .fetch import fetch_audio, fetch_meta, fetch_subs
 from .vtt import parse_vtt, pick_source, to_taiwan
-from .langs import map_track_lang
+from .langs import map_track_lang, resolve_explicit_source
 from .transcribe import extract_vocabulary, transcribe_detect
 from .chapters import split_chapters
 from . import progress
@@ -357,8 +359,29 @@ def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
     kind = source.get("kind")
     if kind in ("manual", "auto"):
         vtt_path = fetch_subs(url, lang, auto=(kind == "auto"), outdir=Path(workdir))
-        text = vtt_path.read_text(encoding="utf-8") if vtt_path else ""
+        # fetch_subs 的契約（fetch.py 的 docstring）：
+        #   成功 → Path；該語言沒有軌 → None；真失敗（網路/年齡/地區）→ FetchError。
+        # pick_source 說這條軌存在，fetch_subs 卻說沒有 → 兩者矛盾，不可靜默吞掉。
+        if vtt_path is None:
+            raise CLIError(
+                f"字幕軌 {lang!r}（{kind}）存在但下載失敗：fetch_subs 回 None"
+            )
+        text = vtt_path.read_text(encoding="utf-8")
         transcript = parse_vtt(text)
+        if transcript:
+            return _to_taiwan_transcript(transcript, lang), kind, map_track_lang(lang)
+        # 0 段有兩種可能：
+        #   (a) 內容根本不是 VTT（實測：URL 回 HLS 播放清單 #EXTM3U 或 HTML 錯誤頁）
+        #       → 這是壞軌，退 whisper 才有機會成功
+        #   (b) 內容是合法 VTT 但沒有 cue（影片無語音）→ 真實的空結果，
+        #       退 whisper 也是空，只會多花時間
+        # 只有 (a) 值得退。parse_vtt 認得的檔頭是 "WEBVTT"。
+        if not text.lstrip().startswith("WEBVTT"):
+            audio = fetch_audio(url, Path(workdir))
+            transcript, detected = transcribe_detect(
+                audio, Path(workdir), vocabulary=vocabulary, language=source_lang
+            )
+            return transcript, "whisper", (source_lang or detected or "auto")
         return _to_taiwan_transcript(transcript, lang), kind, map_track_lang(lang)
 
     if kind == "whisper":
@@ -401,8 +424,18 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     check_duration(duration_sec, _opt(opts, "yes", False))
 
     source = pick_source(meta, source_lang=_opt(opts, "source_lang", None))
-    chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
-    meta = _to_taiwan_meta(meta, chosen_lang)
+    source_lang_opt = _opt(opts, "source_lang", None)
+    # track 名與語言碼是兩個層次（使用者 2026-12-07 裁定）：
+    #   track_lang  = "ko-orig" / "zh-Hans" / "de"  → yt-dlp 的 --sub-lang 要這個
+    #   source_code = "ko" / "zh" / "de"             → OpenCC 與摘要要這個
+    # 先前兩者共用 chosen_lang，等於把 track 名餵給 OpenCC 的語言判斷。
+    if source_lang_opt and not source.get("lang"):
+        track_lang = ""
+        source_code = source_lang_opt
+    else:
+        track_lang = source.get("lang") or _opt(opts, "lang", None) or "zh-TW"
+        source_code = map_track_lang(track_lang)
+    meta = _to_taiwan_meta(meta, source_code)
 
     kind = source.get("kind", "")
     progress.emit(
@@ -411,7 +444,7 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     # 從標題抽英文專有名詞，給 whisper 當 initial_prompt。標題幾乎一定會
     # 提到主要公司或產品，那正是 ASR 最容易聽錯的部分。
     transcript, _provenance, _src_lang = acquire_transcript(
-        source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False),
+        source, url, track_lang, tmp_dir, _opt(opts, "whisper", False),
         vocabulary=extract_vocabulary(str(meta.get("title", ""))),
         source_lang=_opt(opts, "source_lang", None),
     )
@@ -424,7 +457,7 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     progress.note(f"{len(chapters)} 章")
 
     progress.emit(f"產生摘要（{len(chapters)} 章 + 整體總結）")
-    summarized_chapters, overall = summarize_all(chapters, meta, chosen_lang)
+    summarized_chapters, overall = summarize_all(chapters, meta, source_code)
     summary = {
         "chapters": summarized_chapters,
         "overall": overall,
@@ -470,10 +503,20 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
                    bool(_opt(opts, "yes", False)))
 
     source = pick_source(meta, source_lang=_opt(opts, "source_lang", None))
-    chosen_lang = source.get("lang") or _opt(opts, "lang", "zh-TW")
-    meta = _to_taiwan_meta(meta, chosen_lang)
+    source_lang_opt = _opt(opts, "source_lang", None)
+    # track 名與語言碼是兩個層次（使用者 2026-12-07 裁定）：
+    #   track_lang  = "ko-orig" / "zh-Hans" / "de"  → yt-dlp 的 --sub-lang 要這個
+    #   source_code = "ko" / "zh" / "de"             → OpenCC 與摘要要這個
+    # 先前兩者共用 chosen_lang，等於把 track 名餵給 OpenCC 的語言判斷。
+    if source_lang_opt and not source.get("lang"):
+        track_lang = ""
+        source_code = source_lang_opt
+    else:
+        track_lang = source.get("lang") or _opt(opts, "lang", None) or "zh-TW"
+        source_code = map_track_lang(track_lang)
+    meta = _to_taiwan_meta(meta, source_code)
     transcript, provenance, _src_lang = acquire_transcript(
-        source, url, chosen_lang, tmp_dir, _opt(opts, "whisper", False),
+        source, url, track_lang, tmp_dir, _opt(opts, "whisper", False),
         source_lang=_opt(opts, "source_lang", None),
     )
 
@@ -481,7 +524,7 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
     if not chapters:
         raise CLIError("章節為空，無法補產 pdf/html")
 
-    summarized_chapters, overall = summarize_all(chapters, meta, chosen_lang)
+    summarized_chapters, overall = summarize_all(chapters, meta, source_code)
     summary = {
         "chapters": summarized_chapters,
         "overall": overall,
@@ -570,6 +613,20 @@ def main(argv=None) -> int:
         print(f"已有：{', '.join(sorted(found))}　補產：{', '.join(missing)}",
               file=sys.stderr)
 
+    # 在碰網路之前先正規化 --source-lang（spec §7.2）：
+    #   zh / zh-TW / zh-Hant → "zh"；不支援者（如 es）→ CLIError。
+    # 放在 opts 組裝前，所以後面 fetch_meta 永遠拿到已正規化的值。
+    # 這行在大 try 之外，必須自己接住 CLIError，否則使用者看到 traceback
+    # 而不是「不支援的來源語言：es（可用：…）」。
+    try:
+        explicit_source_lang = resolve_explicit_source(
+            getattr(args, "source_lang", None), getattr(args, "lang", None)
+        )
+    except CLIError as exc:
+        record_failure(base_dir, args.url, video_id, str(exc), exc.kind)
+        print(f"錯誤：{exc}", file=sys.stderr)
+        return 1
+
     opts = {
         "format": formats,
         "no_describe": args.no_describe,
@@ -577,6 +634,7 @@ def main(argv=None) -> int:
         "yes": args.yes,
         "whisper": args.whisper,
         "lang": args.lang,
+        "source_lang": explicit_source_lang,
     }
     need_text = "md" in missing
 

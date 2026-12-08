@@ -319,20 +319,66 @@ _PREFERRED_MANUAL_LANGS = ("zh-TW", "zh-Hant", "zh-Hans", "zh", "en")
 _PREFERRED_AUTO_LANGS = ("en", "zh-TW", "zh-Hant", "zh-Hans", "zh")
 
 
-def preferred_langs_for(source_lang: str) -> tuple[str, ...]:
+def preferred_langs_for(source_lang: str | list[str] | tuple[str, ...]) -> tuple[str, ...]:
     """來源語言 → 字幕軌偏好表。未知語言拋 ValueError。
 
     明確模式只用這張表，不退回他語（spec-transcribe §6.2）。
+
+    **人工階段（manual）可用 ko / ja / en 的裸碼與區碼**（2026-12-07 裁定 A）。
+    **自動階段（auto）排除這三語的裸碼與區碼**（見 `_AUTO_BARE_EXCLUDED`），只用 `-orig`。
+    自動裸碼實測不可用（見下方數據），所以自動階段排除它。de / fr / nl 的裸碼兩階段都保留。
+
+    `-orig` 優先（2026-12-07 實測，6 語言 × 1-3 支影片，下載 URL 驗證）：
+        ko   裸碼 0/3 可用    -orig 3/3 可用   → 自動階段排除裸碼（人工階段保留）
+        ja   裸碼 0/1 可用    -orig 1/1 可用   → 自動階段排除裸碼（人工階段保留）
+        en   裸碼 0/3 可用    -orig 2/2 可用   → 自動階段排除裸碼（人工階段保留）
+        de   裸碼 1/3 可用    -orig 3/3 可用   → 保留
+        fr   裸碼 2/3 可用    -orig 3/3 可用   → 保留
+        nl   裸碼 3/3 可用    -orig 3/3 可用   → 保留
+    （zh 未取到含自動字幕的樣本，沿用既有繁中優先順序，不加 zh-orig。）
+    裸碼的 URL 常回 HLS 播放清單（#EXTM3U）或 HTML 錯誤頁，不是 VTT 字幕。
+    `-orig` 是 yt-dlp 產生的鍵（`yt_dlp/extractor/youtube/_video.py:4315`
+    `f'{trans_code}-orig'`，2026.10.26 版）；:4332 另有備援分支。
+
+    **自動裸碼已排除**（見 `_AUTO_BARE_EXCLUDED`）：實測 ko 0/3、ja 0/1、en 0/3 全部不可用，
+    自動階段若選到它會得到 HLS 播放清單或 HTML 錯誤頁，parser 回 0 段（章節空 → 硬失敗）。
+    自動階段沒有 -orig 時直接回 whisper，比選到垃圾好。
+    **人工裸碼保留**：人工精確軌 17 支（en 7、ko 2、ja 8）全部可下載成 WEBVTT 且可解析。
+    de / fr / nl 保留裸碼後備（實測部分可用）。
+    acquire_transcript 另有一道保險：下載到的內容若不以 `WEBVTT` 開頭
+    （實測 HLS 播放清單 `#EXTM3U` 或 HTML 錯誤頁），會退 whisper 重做。
+    **合法 VTT 但 0 段（影片無語音）不會退**，那是真實的空結果。
+
+    順序有意義：先列最想要的。`pick_source` 先依軌類（人工優先於自動）選，同一軌類內依表的順序找第一個存在的軌。
+    zh 必須繁中優先（zh-TW/zh-Hant/zh-HK 先於 zh-Hans/zh-CN/zh-SG），
+    否則繁體片會拿到簡中字幕。
+    **zh 表不含 `-orig`**：實測 3 支中文影片都沒有 `zh-orig` 軌
+    （只有 zh-TW / zh-Hant / zh-Hans / zh-CN 等形式）。
+
+    接受 list/tuple（使用者 2026-12-07 裁定：auto 已支援 list，strict 沒道理不支援）：
+    依序合併各語言的偏好表，去重後保留首次出現的順序。
     """
     table = {
-        "zh": ("zh-TW", "zh-Hant", "zh-Hans", "zh"),
-        "en": ("en",),
-        "de": ("de",),
-        "fr": ("fr",),
-        "nl": ("nl",),
-        "ja": ("ja",),
-        "ko": ("ko",),
+        # 繁中優先，簡中在後；-orig 優先於裸碼（自動字幕的裸碼實測不可用，見 _AUTO_BARE_EXCLUDED）
+        "zh": ("zh-TW", "zh-Hant", "zh-HK", "zh-Hans", "zh-CN", "zh-SG", "zh"),
+        "en": ("en-orig", "en-US-orig", "en-GB-orig", "en", "en-US", "en-GB", "en-AU", "en-CA"),
+        "de": ("de-orig", "de-DE-orig", "de", "de-DE", "de-AT", "de-CH"),
+        "fr": ("fr-orig", "fr-FR-orig", "fr", "fr-FR", "fr-CA", "fr-BE"),
+        "nl": ("nl-orig", "nl-NL-orig", "nl", "nl-NL", "nl-BE"),
+        "ja": ("ja-orig", "ja-JP-orig", "ja", "ja-JP"),
+        "ko": ("ko-orig", "ko-KR-orig", "ko", "ko-KR"),
     }
+
+    if isinstance(source_lang, (list, tuple)):
+        if not source_lang:
+            raise ValueError("preferred_langs_for: 來源語言清單不可為空")
+        merged: list[str] = []
+        for one in source_lang:
+            for lang in preferred_langs_for(one):
+                if lang not in merged:
+                    merged.append(lang)
+        return tuple(merged)
+
     if source_lang not in table:
         raise ValueError(f"preferred_langs_for: 未知來源語言 {source_lang!r}")
     return table[source_lang]
@@ -347,12 +393,23 @@ _LANG_CODE_RE = re.compile(r"^[A-Za-z]{2,3}(?:[-_][A-Za-z0-9]{2,8})?$")
 # 排除後會退到 automatic_captions 或 whisper。
 _NON_TRANSCRIPT_LANGS = frozenset({"live_chat", "live-chat", "rechat"})
 
+# 自動字幕的裸碼與區碼在 en/ja/ko 實測不可用（URL 回 HLS 播放清單或 HTML 錯誤頁）。
+# 明確模式的自動階段排除這些鍵；人工階段不受影響。
+_AUTO_BARE_EXCLUDED = frozenset({
+    "en", "en-US", "en-GB", "en-AU", "en-CA",
+    "ja", "ja-JP",
+    "ko", "ko-KR",
+})
+
 
 def _looks_like_lang(value: str) -> bool:
     return bool(_LANG_CODE_RE.match(value))
 
 
-def pick_source(meta: dict, source_lang: str | None = None) -> dict:
+def pick_source(
+    meta: dict,
+    source_lang: str | list[str] | tuple[str, ...] | None = None,
+) -> dict:
     """Select the best video source kind from available metadata.
 
     Priority order:
@@ -377,20 +434,46 @@ def pick_source(meta: dict, source_lang: str | None = None) -> dict:
         auto_langs_explicit = set(auto.keys()) if isinstance(auto, dict) else set()
         sub_langs -= _NON_TRANSCRIPT_LANGS
         auto_langs_explicit -= _NON_TRANSCRIPT_LANGS
-        for lang in want:
+
+        # 掃描順序（使用者 2026-12-07 裁定 B）：
+        #   manual(-orig) > manual(裸碼/區碼) > auto(-orig) > auto(裸碼/區碼)
+        # 軌類（manual/auto）優先於 -orig 標記：人工上傳字幕經過作者校對，
+        # 品質高於任何自動字幕；自動字幕的 -orig 雖可用但沒人校對。
+        # 軌類之內才讓 -orig 優先（實測裸碼常回 HLS 播放清單或 HTML 錯誤頁）。
+        orig_langs = tuple(lang for lang in want if lang.endswith("-orig"))
+        bare_langs = tuple(lang for lang in want if not lang.endswith("-orig"))
+
+        for lang in orig_langs:
             if lang in sub_langs:
                 return {
                     "kind": "manual",
                     "lang": lang,
-                    "reason": "explicit: subtitles has {lang}",
+                    "reason": f"explicit: subtitles has {lang}",
                 }
-        for lang in want:
+        for lang in bare_langs:
+            if lang in sub_langs:
+                return {
+                    "kind": "manual",
+                    "lang": lang,
+                    "reason": f"explicit: subtitles has {lang} (bare)",
+                }
+        for lang in orig_langs:
             if lang in auto_langs_explicit:
                 return {
                     "kind": "auto",
                     "lang": lang,
-                    "reason": "explicit: automatic_captions has {lang}",
+                    "reason": f"explicit: automatic_captions has {lang}",
                 }
+        # 自動階段：排除 en/ja/ko 的裸碼與區碼（_AUTO_BARE_EXCLUDED）；其他語言不變。
+        auto_bare = tuple(lang for lang in bare_langs if lang not in _AUTO_BARE_EXCLUDED)
+        for lang in auto_bare:
+            if lang in auto_langs_explicit:
+                return {
+                    "kind": "auto",
+                    "lang": lang,
+                    "reason": f"explicit: automatic_captions has {lang} (bare)",
+                }
+
         # 沒有該語言字幕 → whisper 以 source_lang 轉錄，不退回他語
         return {"kind": "whisper", "lang": "", "reason": "explicit: no matching track"}
 

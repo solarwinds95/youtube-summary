@@ -39,3 +39,24 @@ def main_env(monkeypatch):
     monkeypatch.setattr(cli, "run_pipeline", fake_run)
     monkeypatch.setattr(cli, "finish_pipeline", fake_finish)
     return used
+
+
+@pytest.fixture(autouse=True)
+def _sandbox_output_dir(monkeypatch, tmp_path):
+    """沒給 -o 時，cli 的預設輸出目錄導向 tmp 沙箱，絕不寫入真實 /output。
+
+    只豁免「這個沙箱路徑」的守門檢查。白名單本身不改，tmp_path 內容也不改，
+    所以依賴 tmp_path 位於白名單之外的測試（test_local_guard、test_fetch）不受影響。
+    """
+    from youtube_summary import cli
+
+    sandbox = (tmp_path / "sandbox_output").resolve()  # 不預先建立目錄
+    monkeypatch.setenv("YT_OUTPUT_DIR", str(sandbox))
+    real_enforce = cli.enforce_local_only
+
+    def enforce_except_sandbox(config, output_dir):
+        if Path(output_dir).resolve() == sandbox:
+            return None
+        return real_enforce(config, output_dir)
+
+    monkeypatch.setattr(cli, "enforce_local_only", enforce_except_sandbox)

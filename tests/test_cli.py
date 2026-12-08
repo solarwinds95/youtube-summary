@@ -14,17 +14,21 @@ from youtube_summary.cli import (
 )
 
 
-
 def test_build_parser_default_format_is_md():
     parser = build_parser()
     args = parser.parse_args(["https://www.youtube.com/watch?v=jNQXAC9IVRw"])
     assert args.format == "md"
 
 
-def test_build_parser_default_lang_is_zh_tw():
+def test_build_parser_default_lang_is_none():
+    """守 MUTATE: lang_default_back_to_zh_tw。
+
+    使用者 2026-12-07 裁定 A：--lang 預設 None（不給＝自動），
+    metadata 繁化仍用 zh-TW（那是下游的 fallback，不是 argparse 預設）。
+    """
     parser = build_parser()
     args = parser.parse_args(["https://www.youtube.com/watch?v=jNQXAC9IVRw"])
-    assert args.lang == "zh-TW"
+    assert args.lang is None
 
 
 def test_parse_formats_single():
@@ -96,6 +100,7 @@ def test_main_help_exits_zero():
 
 def test_main_systemexit_from_enforce_escapes(monkeypatch):
     """enforce_local_only 的 SystemExit 必須穿出 main，不可被吞。"""
+
     def fake_enforce(config, output_dir):
         raise SystemExit("不合規：雲端端點")
 
@@ -135,6 +140,7 @@ def test_main_happy_path_returns_zero(monkeypatch, tmp_path):
 
 def test_main_clierror_records_failure(monkeypatch, tmp_path):
     """run_pipeline 拋 CLIError 時，回 1 且寫 failures.jsonl。"""
+
     def boom(url, opts, tmp_dir, out_dir, **kw):
         raise cli.CLIError("測試錯誤")
 
@@ -147,13 +153,6 @@ def test_main_clierror_records_failure(monkeypatch, tmp_path):
     fj = tmp_path / "failures.jsonl"
     assert fj.exists()
     assert "測試錯誤" in fj.read_text(encoding="utf-8")
-
-
-
-
-
-
-
 
 
 def test_md_present_pdf_missing_takes_finish_route(main_env, tmp_path):
@@ -246,6 +245,7 @@ def test_main_cleans_tmp_on_success(monkeypatch, tmp_path):
     assert code == 0
     assert not (tmp_path / ".tmp" / "dQw4w9WgXcQ").exists()
 
+
 def test_main_sweeps_tmp_on_start(monkeypatch, tmp_path):
     """main 啟動時會呼叫 _sweep_stale_tmp。"""
     called = []
@@ -258,8 +258,10 @@ def test_main_sweeps_tmp_on_start(monkeypatch, tmp_path):
     cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o", str(tmp_path)])
     assert called == [1], f"sweep 應該被呼叫：{called}"
 
+
 def test_main_age_restricted_writes_failures(monkeypatch, tmp_path):
     """年齡限制 → 寫 failures.jsonl 且回 1。"""
+
     def boom(url, opts, tmp_dir, out_dir, **kw):
         raise cli.CLIError("影片有年齡限制", kind="age_restricted")
 
@@ -277,6 +279,7 @@ def test_main_age_restricted_writes_failures(monkeypatch, tmp_path):
     rec = json.loads(line)
     assert rec["kind"] == "age_restricted"
 
+
 def test_acquire_transcript_whisper_flag_forces_whisper(monkeypatch, tmp_path):
     """whisper=True 時，忽略 source kind，強制走 whisper。"""
     called = []
@@ -293,8 +296,10 @@ def test_acquire_transcript_whisper_flag_forces_whisper(monkeypatch, tmp_path):
     assert "audio" in called and "detect" in called
     assert "subs" not in called
 
+
 def test_acquire_transcript_manual_uses_subs(monkeypatch, tmp_path):
-    """kind=manual → fetch_subs(auto=False) + parse_vtt。"""
+    """守 MUTATE: unknown_track_raises。
+    kind=manual → fetch_subs(auto=False) + parse_vtt。"""
     seen = {}
     vtt_content = "WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nhello\n"
     vtt = tmp_path / "x.vtt"
@@ -308,18 +313,26 @@ def test_acquire_transcript_manual_uses_subs(monkeypatch, tmp_path):
     assert seen["auto"] is False
     assert len(transcript) == 1
 
+
 def test_acquire_transcript_auto_passes_auto_true(monkeypatch, tmp_path):
     """kind=auto → fetch_subs(auto=True)。"""
     seen = {}
-    monkeypatch.setattr(cli, "fetch_subs", lambda url, lang, auto, outdir: seen.update(auto=auto) or None)
-    monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
+    vtt = tmp_path / "sub.vtt"
+    vtt.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n", encoding="utf-8")
+
+    def fake_fetch(url, lang, auto, outdir):
+        seen["auto"] = auto
+        return vtt
+
+    monkeypatch.setattr(cli, "fetch_subs", fake_fetch)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [{"start": 0.0, "end": 1.0, "text": "hi"}])
     cli.acquire_transcript({"kind": "auto"}, "url", "zh-TW", tmp_path, False)
     assert seen["auto"] is True
 
 
-
 def test_acquire_transcript_returns_three_tuple_whisper(monkeypatch, tmp_path):
     """守 MUTATE: acquire_returns_two_tuple。
+    守：acquire_transcript 回 3-tuple（不是 2-tuple）。
 
     whisper 路線必須回 3-tuple (transcript, provenance, src_lang)。
     """
@@ -339,11 +352,15 @@ def test_acquire_transcript_returns_three_tuple_whisper(monkeypatch, tmp_path):
 
 def test_acquire_transcript_manual_returns_src_lang(monkeypatch, tmp_path):
     """守 MUTATE: manual_src_lang_missing。
+    守：字幕路線的 src_lang 來自 map_track_lang，不是直接回 lang。
 
     字幕路線的 src_lang 來自 map_track_lang(lang)，不是直接回 lang。
     """
-    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: None)
-    monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
+    # fetch_subs 回真實 Path（契約：None 代表「沒有這條軌」，與 kind=manual 矛盾會拋錯）
+    vtt = tmp_path / "sub.vtt"
+    vtt.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: vtt)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [{"start": 0.0, "end": 1.0, "text": "hi"}])
     monkeypatch.setattr(cli, "_to_taiwan_transcript", lambda t, l: t)
 
     _, _, src_lang = cli.acquire_transcript(
@@ -352,12 +369,14 @@ def test_acquire_transcript_manual_returns_src_lang(monkeypatch, tmp_path):
 
 
 def test_acquire_transcript_unknown_track_lang_is_other(monkeypatch, tmp_path):
-    """守 MUTATE: unknown_track_raises。
+    """守：未知字幕軌語言回 "other"，不拋錯。
 
     未知字幕軌語言用 map_track_lang 的寬鬆規則回 "other"，不拋錯。
     """
-    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: None)
-    monkeypatch.setattr(cli, "parse_vtt", lambda t: [])
+    vtt = tmp_path / "sub.vtt"
+    vtt.write_text("WEBVTT\n\n00:00.000 --> 00:01.000\nhi\n", encoding="utf-8")
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: vtt)
+    monkeypatch.setattr(cli, "parse_vtt", lambda t: [{"start": 0.0, "end": 1.0, "text": "hi"}])
     monkeypatch.setattr(cli, "_to_taiwan_transcript", lambda t, l: t)
 
     _, _, src_lang = cli.acquire_transcript(
@@ -379,6 +398,7 @@ def test_acquire_transcript_rejects_description_kind():
             {"kind": "description", "description": "很長的說明欄。" * 50},
             "url", "zh-TW", pytest.importorskip("pathlib").Path("/tmp"), False)
 
+
 def test_record_failure_writes_five_keys(tmp_path):
     """record_failure 寫的 JSON 必須有五個鍵。"""
     import json
@@ -390,12 +410,14 @@ def test_record_failure_writes_five_keys(tmp_path):
     assert rec["kind"] == "age_restricted"
     assert "T" in rec["timestamp"]
 
+
 def test_record_failure_appends(tmp_path):
     """第二次呼叫是 append，不是覆寫。"""
     cli.record_failure(tmp_path, "u1", "v1", "e1", "k1")
     cli.record_failure(tmp_path, "u2", "v2", "e2", "k2")
     lines = (tmp_path / "failures.jsonl").read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 2
+
 
 def test_main_passes_source_lang_not_user_preference(monkeypatch, tmp_path):
     """pick_source 回 lang="en"，必須用 en 抓字幕，不是使用者的 zh-TW。"""
@@ -470,6 +492,7 @@ def test_make_output_dir_differs_between_seconds(tmp_path):
         calls = [t1, t2]
 
         @classmethod
+
         def now(cls):
             return cls.calls.pop(0)
 
@@ -519,6 +542,7 @@ def test_main_records_failure_at_base_dir_not_dated_dir(monkeypatch, tmp_path):
     守的突變：把 except 區塊的 record_failure(base_dir, ...) 改回 output_dir
     → failures.jsonl 落進日期子夾，這裡就找不到，必紅。
     """
+
     def pipeline_fails(url, opts, tmp_dir, out_dir, **kw):
         raise cli.CLIError("模擬失敗")
 
@@ -544,6 +568,7 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
 
     守的突變：把 make_output_dir 的日期三層拿掉或換成固定字串 → 這裡的路徑對不上，必紅。
     """
+
     def fake_pipeline(url, opts, tmp_dir, out_dir, **kw):
         Path(out_dir).mkdir(parents=True, exist_ok=True)
         p = Path(out_dir) / "x.md"
@@ -566,15 +591,10 @@ def test_main_outputs_survive_tmp_cleanup(monkeypatch, tmp_path):
     assert produced.parent.name[:8].isdigit(), f"資料夾應以日期開頭: {produced.parent.name}"
 
 
-
 def test_dunder_main_exists_and_callable():
     """`python -m youtube_summary` 入口必須存在。"""
     from youtube_summary import __main__ as dunder_main
     assert callable(dunder_main.main)
-
-
-
-
 
 
 # ── 字幕來源要轉台灣繁體（2026-12-03） ─────────────
@@ -902,6 +922,7 @@ def test_required_mb_scales_with_duration():
 
 # ── 錯誤訊息要印到 stderr（2026-12-05） ──────────────
 
+
 def test_cli_error_is_printed_to_stderr():
     """CLIError 的處理路徑必須印到 stderr，不只寫 failures.jsonl。
 
@@ -929,4 +950,485 @@ def test_cli_error_is_printed_to_stderr():
     assert "record_failure" in block, "仍要寫 failures.jsonl"
     assert "print(" in block and "sys.stderr" in block, (
         f"except CLIError 必須印到 stderr，實際區塊：{block!r}"
+    )
+
+
+# ── 工單 11 第三輪：守 cli.py 的 --source-lang 接線 ──────────────
+
+
+def test_unsupported_source_lang_fails_before_network(capsys):
+    """守：--source-lang 不支援時在碰網路前失敗。
+
+    --source-lang 不支援時必須在碰網路前以 CLIError 結束，
+    不可讓 pick_source 拋 ValueError 變成 traceback（Haiku 第二輪 Q2-2）。
+    """
+    import sys
+    from unittest.mock import patch
+
+    with patch.object(sys, "argv",
+                      ["x", "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                       "--source-lang", "es"]):
+        rc = cli.main()
+
+    assert rc == 1
+    err = capsys.readouterr().err
+    assert "不支援的來源語言" in err, f"應給友善訊息，實際 {err!r}"
+    assert "Traceback" not in err
+
+
+def test_source_lang_variant_is_normalized_before_use(monkeypatch, tmp_path):
+    """守：--source-lang zh-TW 正規化後才傳入 pick_source。
+
+    --source-lang zh-TW 要正規化成 zh 再傳給 pick_source；
+    否則 pick_source 會因「未知來源語言 zh-TW」拋 ValueError。
+    """
+    from youtube_summary.langs import resolve_explicit_source
+
+    assert resolve_explicit_source("zh-TW", None) == "zh"
+    assert resolve_explicit_source("zh-Hant", None) == "zh"
+    assert resolve_explicit_source("en-US", None) == "en"
+
+
+def test_source_lang_reaches_pick_source(monkeypatch, tmp_path):
+    """守 MUTATE: opts_drops_source_lang。
+
+    使用者給 --source-lang zh-TW 時，正規化後應是 "zh"，
+    且這個值必須真的傳到 pick_source。若 opts 沒寫入（或寫成 None），
+    pick_source 收到 None 會走自動模式——功能形同不存在
+    （Haiku 第二輪 Q3-1：cli.py 接線零守護）。
+    """
+    import sys
+    from unittest.mock import patch
+
+    seen: dict = {}
+
+    def fake_pick_source(meta, source_lang=None):
+        seen["source_lang"] = source_lang
+        return {"kind": "whisper", "lang": ""}
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: tmp_path / "a.wav")
+    monkeypatch.setattr(cli, "transcribe_detect", lambda *a, **k: ([], "auto"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [
+        {"title": "c1", "start": 0.0, "end": 5.0, "text": "x"},
+    ])
+    monkeypatch.setattr(cli, "summarize_all", lambda *a, **k: ([], ""))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "stub.md")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+
+    with patch.object(sys, "argv",
+                      ["x", "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                       "--source-lang", "zh-TW"]):
+        cli.main()
+
+    assert seen.get("source_lang") == "zh", (
+        f"--source-lang zh-TW 應正規化成 zh 並傳到 pick_source，實際 {seen!r}"
+    )
+
+
+def test_openc_gets_language_code_not_track_name(monkeypatch, tmp_path):
+    """守 MUTATE: track_lang_leaks_to_openc_run。
+
+    track 名（de-orig）與語言碼（de）是兩個層次（使用者 2026-12-07 裁定）：
+      fetch_subs 要 track 名 → yt-dlp --sub-lang
+      OpenCC / 摘要要語言碼 → map_track_lang 轉過的值
+    先前兩者共用 chosen_lang，等於把 track 名餵給 OpenCC。
+    """
+    import sys
+    from unittest.mock import patch
+
+    seen: dict = {}
+
+    monkeypatch.setattr(cli, "pick_source",
+                        lambda meta, source_lang=None: {"kind": "manual", "lang": "de-orig"})
+    monkeypatch.setattr(cli, "_to_taiwan_meta",
+                        lambda meta, lang: seen.update(meta_lang=lang) or meta)
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: seen.update(acq_lang=a[2]) or ([], "manual", "de"))
+    monkeypatch.setattr(cli, "summarize_all",
+                        lambda chapters, meta, lang, *a, **k: seen.update(sum_lang=lang) or ([], ""))
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {"de-orig": [{}]}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "split_chapters",
+                        lambda *a, **k: [{"title": "c", "start": 0, "end": 5, "text": "x"}])
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda t: None)
+
+    with patch.object(sys, "argv",
+                      ["x", "https://www.youtube.com/watch?v=jNQXAC9IVRw"]):
+        with patch("builtins.open", create=True):
+            cli.main()
+
+    assert seen.get("acq_lang") == "de-orig", f"fetch_subs 要 track 名，實際 {seen}"
+    assert seen.get("meta_lang") == "de", f"OpenCC 要語言碼，實際 {seen}"
+    assert seen.get("sum_lang") == "de", f"摘要要語言碼，實際 {seen}"
+
+
+def test_default_lang_none_keeps_zh_for_metadata_and_summary(monkeypatch, tmp_path):
+    """不給 --lang / --source-lang：metadata 與摘要皆用 zh。
+
+    守 MUTATE: default_lang_fallback_dropped_run —— opts 沒寫入 lang 時，
+    metadata 與摘要仍應落在 zh（不是自動偵測語言）。
+    """
+    import sys
+    from unittest.mock import patch
+
+    meta_langs: list = []
+    sum_langs: list = []
+
+    def fake_pick_source(meta, source_lang=None):
+        return {"kind": "whisper", "lang": ""}
+
+    def fake_summarize_all(chapters, meta, lang, *a, **k):
+        sum_langs.append(lang)
+        return ([], "")
+
+    def fake_to_taiwan_meta(meta, lang):
+        meta_langs.append(lang)
+        return meta
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: tmp_path / "a.wav")
+    monkeypatch.setattr(cli, "transcribe_detect", lambda *a, **k: ([], "auto"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [
+        {"title": "c1", "start": 0.0, "end": 5.0, "text": "x"},
+    ])
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: ([{"start": 0.0, "end": 1.0, "text": "x"}], "whisper", ""))
+    monkeypatch.setattr(cli, "summarize_all", fake_summarize_all)
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "stub.md")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_to_taiwan_meta", fake_to_taiwan_meta)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda *a, **k: None)
+
+    with patch.object(sys, "argv",
+                      ["x", "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                       "--format", "md"]):
+        cli.main()
+
+    assert meta_langs, "metadata 應有語言紀錄"
+    assert all(lang == "zh" for lang in meta_langs), (
+        f"metadata 應全為 zh，實際 {meta_langs!r}"
+    )
+    assert sum_langs, "摘要應有語言紀錄"
+    assert all(lang == "zh" for lang in sum_langs), (
+        f"摘要應全為 zh，實際 {sum_langs!r}"
+    )
+
+
+def test_lang_flag_reaches_pick_source(monkeypatch, tmp_path):
+    """--lang ko 嚴格傳遞，且 source_lang 會到 pick_source。
+
+    守 MUTATE: strict_flag_ignored —— --lang=ko 必須作為 source_lang
+    進入 pick_source，不可被忽略或回退。
+    """
+    import sys
+    from unittest.mock import patch
+
+    picked: list = []
+
+    def fake_pick_source(meta, source_lang=None):
+        picked.append(source_lang)
+        return {"kind": "whisper", "lang": ""}
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: tmp_path / "a.wav")
+    monkeypatch.setattr(cli, "transcribe_detect", lambda *a, **k: ([], "auto"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [
+        {"title": "c1", "start": 0.0, "end": 5.0, "text": "x"},
+    ])
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: ([{"start": 0.0, "end": 1.0, "text": "x"}], "whisper", ""))
+    monkeypatch.setattr(cli, "summarize_all",
+                        lambda chapters, meta, lang, *a, **k: ([], ""))
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "stub.md")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_to_taiwan_meta", lambda meta, lang: meta)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda *a, **k: None)
+
+    with patch.object(sys, "argv",
+                      ["x", "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                       "--format", "md", "--lang", "ko"]):
+        cli.main()
+
+    assert picked == ["ko"], (
+        f"--lang ko 應傳 source_lang=ko 到 pick_source，實際 {picked!r}"
+    )
+
+
+def test_acquire_manual_fetch_none_raises_cli_error(monkeypatch, tmp_path):
+    """fetch_subs 回 None → CLIError，訊息含「下載失敗」。
+
+    守 MUTATE: fetch_none_not_raised
+    """
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: None)
+
+    with pytest.raises(cli.CLIError, match="下載失敗"):
+        cli.acquire_transcript(
+            {"kind": "manual", "lang": "ko"}, "url", "zh-TW", tmp_path, False
+        )
+
+
+def test_acquire_non_webvtt_falls_back_to_whisper(monkeypatch, tmp_path):
+    """字幕內容非 WEBVTT（#EXTM3U）→ 退 whisper，呼叫 transcribe_detect 一次。
+
+    守 MUTATE: non_webvtt_no_whisper_fallback
+    """
+    vtt_file = tmp_path / "x.vtt"
+    vtt_file.write_text("#EXTM3U\n", encoding="utf-8")
+
+    transcribe_called: list = []
+    monkeypatch.setattr(cli, "fetch_subs", lambda *a, **k: vtt_file)
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: tmp_path / "a.wav")
+    monkeypatch.setattr(cli, "transcribe_detect",
+                        lambda *a, **k: transcribe_called.append(True) or (
+                            [{"start": 0.0, "end": 1.0, "text": "x"}], "ko"))
+
+    transcript, provenance, src_lang = cli.acquire_transcript(
+        {"kind": "manual", "lang": "ko-orig"}, "url", "zh-TW", tmp_path, False
+    )
+
+    assert provenance == "whisper"
+    assert len(transcribe_called) == 1
+
+
+def test_run_pipeline_explicit_no_track_uses_source_lang_for_summary(monkeypatch, tmp_path):
+    """--source-lang ko 無軌時，summarize_all 的語言皆為 ko。
+
+    守 MUTATE: explicit_branch_disabled_run
+    """
+    import sys
+    from unittest.mock import patch
+
+    sum_langs: list = []
+
+    def fake_pick_source(meta, source_lang=None):
+        return {"kind": "whisper", "lang": ""}
+
+    def fake_summarize_all(chapters, meta, lang, *a, **k):
+        sum_langs.append(lang)
+        return ([], "")
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "fetch_audio", lambda *a, **k: tmp_path / "a.wav")
+    monkeypatch.setattr(cli, "transcribe_detect", lambda *a, **k: ([], "auto"))
+    monkeypatch.setattr(cli, "split_chapters", lambda *a, **k: [
+        {"title": "c1", "start": 0.0, "end": 5.0, "text": "x"},
+    ])
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: ([{"start": 0.0, "end": 1.0, "text": "x"}], "whisper", ""))
+    monkeypatch.setattr(cli, "summarize_all", fake_summarize_all)
+    monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: tmp_path / "stub.md")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_to_taiwan_meta", lambda meta, lang: meta)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda *a, **k: None)
+
+    with patch.object(sys, "argv",
+                      ["x", "https://www.youtube.com/watch?v=jNQXAC9IVRw",
+                       "--format", "md", "--source-lang", "ko"]):
+        cli.main()
+
+    assert sum_langs, "摘要應有語言紀錄"
+    assert all(lang == "ko" for lang in sum_langs), (
+        f"摘要應全為 ko，實際 {sum_langs!r}"
+    )
+
+
+def test_finish_pipeline_explicit_no_track_uses_source_lang_for_summary(monkeypatch, tmp_path):
+    """finish_pipeline：--source-lang ko 無軌時，summarize_all 的語言皆為 ko。
+
+    守 MUTATE: explicit_branch_disabled_finish
+    """
+    sum_langs: list = []
+
+    def fake_pick_source(meta, source_lang=None):
+        return {"kind": "whisper", "lang": ""}
+
+    def fake_summarize_all(chapters, meta, lang, *a, **k):
+        sum_langs.append(lang)
+        return ([], "")
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "check_duration", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_to_taiwan_meta", lambda meta, lang: meta)
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: ([{"start": 0.0, "end": 1.0, "text": "x"}], "whisper", ""))
+    monkeypatch.setattr(cli, "split_chapters",
+                        lambda *a, **k: [{"title": "c", "start": 0, "end": 5, "text": "x"}])
+    monkeypatch.setattr(cli, "summarize_all", fake_summarize_all)
+    monkeypatch.setattr(cli, "render_pdf", lambda *a, **k: tmp_path / "out.pdf")
+    monkeypatch.setattr(cli, "render_html", lambda *a, **k: tmp_path / "out.html")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda *a, **k: None)
+
+    opts = {
+        "format": ["md", "pdf"],
+        "no_describe": False,
+        "force": False,
+        "yes": True,
+        "whisper": False,
+        "lang": None,
+        "source_lang": "ko",
+    }
+    md_path = tmp_path / "out.md"
+
+    cli.finish_pipeline(
+        "https://www.youtube.com/watch?v=jNQXAC9IVRw", opts, tmp_path,
+        "jNQXAC9IVRw", md_path=md_path, wanted=["pdf"],
+    )
+
+    assert sum_langs, "摘要應有語言紀錄"
+    assert all(lang == "ko" for lang in sum_langs), (
+        f"摘要應全為 ko，實際 {sum_langs!r}"
+    )
+
+
+def test_finish_pipeline_default_lang_is_zh(monkeypatch, tmp_path):
+    """finish_pipeline：source_lang 與 lang 皆為 None 時，summarize_all 的語言皆為 zh。
+
+    守 MUTATE: default_lang_fallback_dropped_finish
+    """
+    sum_langs: list = []
+
+    def fake_pick_source(meta, source_lang=None):
+        return {"kind": "whisper", "lang": ""}
+
+    def fake_summarize_all(chapters, meta, lang, *a, **k):
+        sum_langs.append(lang)
+        return ([], "")
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "check_duration", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_to_taiwan_meta", lambda meta, lang: meta)
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: ([{"start": 0.0, "end": 1.0, "text": "x"}], "whisper", ""))
+    monkeypatch.setattr(cli, "split_chapters",
+                        lambda *a, **k: [{"title": "c", "start": 0, "end": 5, "text": "x"}])
+    monkeypatch.setattr(cli, "summarize_all", fake_summarize_all)
+    monkeypatch.setattr(cli, "render_pdf", lambda *a, **k: tmp_path / "out.pdf")
+    monkeypatch.setattr(cli, "render_html", lambda *a, **k: tmp_path / "out.html")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda *a, **k: None)
+
+    opts = {
+        "format": ["md", "pdf"],
+        "no_describe": False,
+        "force": False,
+        "yes": True,
+        "whisper": False,
+        "lang": None,
+        "source_lang": None,
+    }
+    md_path = tmp_path / "out.md"
+
+    cli.finish_pipeline(
+        "https://www.youtube.com/watch?v=jNQXAC9IVRw", opts, tmp_path,
+        "jNQXAC9IVRw", md_path=md_path, wanted=["pdf"],
+    )
+
+    assert sum_langs, "摘要應有語言紀錄"
+    assert all(lang == "zh" for lang in sum_langs), (
+        f"摘要應全為 zh，實際 {sum_langs!r}"
+    )
+
+
+def test_finish_pipeline_track_lang_maps_to_source_code(monkeypatch, tmp_path):
+    """finish_pipeline：pick_source 回 manual/ko-orig 時，acquire_transcript 收到 ko-orig，
+    summarize_all 的語言皆為 ko。
+
+    守 MUTATE: track_lang_leaks_to_openc_finish
+    """
+    acq_langs: list = []
+    sum_langs: list = []
+
+    def fake_pick_source(meta, source_lang=None):
+        return {"kind": "manual", "lang": "ko-orig"}
+
+    def fake_summarize_all(chapters, meta, lang, *a, **k):
+        sum_langs.append(lang)
+        return ([], "")
+
+    monkeypatch.setattr(cli, "pick_source", fake_pick_source)
+    monkeypatch.setattr(cli, "fetch_meta", lambda url: {
+        "title": "t", "id": "jNQXAC9IVRw", "duration": 10,
+        "subtitles": {"ko-orig": [{}]}, "automatic_captions": {},
+    })
+    monkeypatch.setattr(cli, "check_duration", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_to_taiwan_meta", lambda meta, lang: meta)
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: acq_langs.append(a[2]) or (
+                            [{"start": 0.0, "end": 1.0, "text": "x"}], "manual", "ko"))
+    monkeypatch.setattr(cli, "split_chapters",
+                        lambda *a, **k: [{"title": "c", "start": 0, "end": 5, "text": "x"}])
+    monkeypatch.setattr(cli, "summarize_all", fake_summarize_all)
+    monkeypatch.setattr(cli, "render_pdf", lambda *a, **k: tmp_path / "out.pdf")
+    monkeypatch.setattr(cli, "render_html", lambda *a, **k: tmp_path / "out.html")
+    monkeypatch.setattr(cli, "make_output_dir", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(cli, "_sweep_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "_clear_video_stale_tmp", lambda *a, **k: None)
+    monkeypatch.setattr(cli, "extract_vocabulary", lambda *a, **k: None)
+
+    opts = {
+        "format": ["md", "pdf"],
+        "no_describe": False,
+        "force": False,
+        "yes": True,
+        "whisper": False,
+        "lang": None,
+        "source_lang": None,
+    }
+    md_path = tmp_path / "out.md"
+
+    cli.finish_pipeline(
+        "https://www.youtube.com/watch?v=jNQXAC9IVRw", opts, tmp_path,
+        "jNQXAC9IVRw", md_path=md_path, wanted=["pdf"],
+    )
+
+    assert acq_langs, "acquire_transcript 應有語言紀錄"
+    assert all(lang == "ko-orig" for lang in acq_langs), (
+        f"acquire_transcript 應收到 ko-orig，實際 {acq_langs!r}"
+    )
+    assert sum_langs, "摘要應有語言紀錄"
+    assert all(lang == "ko" for lang in sum_langs), (
+        f"摘要應全為 ko，實際 {sum_langs!r}"
     )

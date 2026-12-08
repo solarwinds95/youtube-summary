@@ -640,6 +640,7 @@ def test_resolve_whisper_model_default(monkeypatch):
 def test_run_whisper_passes_model_and_language(monkeypatch):
     """守 MUTATE: _run_whisper 將 model 與 language 傳進 subprocess argv。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
     captured = {}
 
     class FakeProc:
@@ -659,6 +660,7 @@ def test_run_whisper_passes_model_and_language(monkeypatch):
     assert cmd[4] == "prompt"
     assert cmd[5] == T.resolve_whisper_model()
     assert cmd[6] == "zh"
+    assert cmd[0] == "/usr/bin/python3", f"argv[0] 必須是 _mlx_asr_python()，實際 {cmd[0]!r}"
 
 
 def test_mlx_asr_script_uses_path_or_hf_repo():
@@ -694,6 +696,7 @@ def test_mlx_asr_script_language_is_parameterized():
 def test_run_whisper_returns_dict_with_language(monkeypatch):
     """守 MUTATE: _run_whisper 回傳 {"language", "segments"}。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
 
     class FakeProc:
         returncode = 0
@@ -713,6 +716,7 @@ def test_run_whisper_returns_dict_with_language(monkeypatch):
 def test_run_whisper_language_none_becomes_empty_string(monkeypatch):
     """守 MUTATE: _run_whisper language=None 傳 "" 給 subprocess。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
     captured = {}
 
     class FakeProc:
@@ -732,6 +736,7 @@ def test_run_whisper_language_none_becomes_empty_string(monkeypatch):
 def test_transcribe_one_returns_tuple(monkeypatch):
     """守 MUTATE: _transcribe_one 每個 return 路徑都是 (list, str) 二元組。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
     from pathlib import Path
 
     # silent 路徑
@@ -775,6 +780,7 @@ def test_transcribe_one_silent_returns_empty_and_empty_lang(monkeypatch):
 def test_transcribe_one_no_text_returns_detected(monkeypatch):
     """守 MUTATE: _transcribe_one 無文字時仍回傳 detected lang。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
     from pathlib import Path
 
     monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
@@ -797,6 +803,7 @@ def test_transcribe_one_no_text_returns_detected(monkeypatch):
 def test_transcribe_one_applies_taiwan_only_for_zh(monkeypatch):
     """守 MUTATE: _transcribe_one 非 zh 段不繁化（detected="en"）。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
     from pathlib import Path
 
     monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
@@ -819,6 +826,7 @@ def test_transcribe_one_applies_taiwan_only_for_zh(monkeypatch):
 def test_transcribe_one_applies_taiwan_for_zh(monkeypatch):
     """守 MUTATE: _transcribe_one zh 段呼叫 to_taiwan。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
     from pathlib import Path
 
     monkeypatch.setattr(T, "_has_audio_track", lambda p: True)
@@ -849,6 +857,7 @@ def test_transcribe_one_applies_taiwan_for_zh(monkeypatch):
 def test_transcribe_detect_returns_main_language(monkeypatch, tmp_path):
     """守 MUTATE: transcribe_detect 回傳 (rows, detected_main_lang)。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
 
     audio = tmp_path / "x.wav"
     audio.write_bytes(b"dummy")
@@ -916,6 +925,7 @@ def test_transcribe_detect_user_language_wins(monkeypatch, tmp_path):
 def test_transcribe_wrapper_returns_only_rows(monkeypatch, tmp_path):
     """守 MUTATE: transcribe() 只回 rows，不包含語言。"""
     from youtube_summary import transcribe as T
+    monkeypatch.setattr(T, "_mlx_asr_python", lambda: "/usr/bin/python3")
 
     audio = tmp_path / "x.wav"
     audio.write_bytes(b"dummy")

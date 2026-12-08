@@ -48,6 +48,7 @@ def test_parse_vtt_note_block_ignored(tmp_path) -> None:
     assert len(r) == 2, f"got {len(r)} cues: {[c['text'] for c in r]}"
     assert [c["text"] for c in r] == ["第一句", "第二句"]
 
+
 def test_parse_vtt_c_brackets_removed(tmp_path) -> None:
     """<c> 標籤被清除，但內容保留。"""
     from youtube_summary.vtt import parse_vtt
@@ -674,7 +675,6 @@ def test_tag_removal_keeps_english_words_separated():
     assert parse_vtt(vtt)[0]["text"] == "And that's cool"
 
 
-
 def test_math_expression_preserved():
     """工單突變 #9 殺手：數學式不能被當 HTML 清掉。"""
     from youtube_summary.vtt import parse_vtt
@@ -726,6 +726,7 @@ def test_pick_source_manual_any_lang_beats_auto():
     from youtube_summary.vtt import pick_source
     r = pick_source({"subtitles": ["en"], "automatic_captions": ["zh-TW"]})
     assert r["kind"] == "manual", r
+
 
 def test_pick_source_auto_only_still_returns_auto():
     """只有自動字幕時要回 auto（回歸測試：seam 2 曾弄壞這條）。"""
@@ -846,14 +847,33 @@ def test_to_taiwan_mixed_cjk_latin():
     assert "hello" in result, f"英文應保留，實際 {result!r}"
     assert "軟體" in result or "世界" in result, f"CJK 應有轉換，實際 {result!r}"
 
+
 def test_preferred_langs_for_known_languages():
     """守 MUTATE: preferred_table_wrong。7 種語言都有偏好表。"""
     from youtube_summary.vtt import preferred_langs_for
 
-    assert preferred_langs_for("zh")[0] == "zh-TW"
-    assert preferred_langs_for("en") == ("en",)
-    assert preferred_langs_for("ko") == ("ko",)
-    assert preferred_langs_for("ja") == ("ja",)
+    # zh 必須繁中優先：zh-TW 排第一，zh-Hans 必須在 zh-TW/zh-Hant/zh-HK 之後
+    zh = preferred_langs_for("zh")
+    assert zh[0] == "zh-TW"
+    assert zh.index("zh-Hans") > zh.index("zh-Hant")
+
+    # 除 zh 外，每張表都以 -orig 開頭（2026-12-07 實測：裸碼常回 HLS/HTML 而非 VTT）
+    for lang in ("en", "ko", "ja", "de", "fr", "nl"):
+        table = preferred_langs_for(lang)
+        assert table[0] == f"{lang}-orig", f"{lang} 表的第一項必須是 {lang}-orig"
+
+    # ko / ja / en 的裸碼保留在表中（人工階段可用；自動階段由 _AUTO_BARE_EXCLUDED 排除）
+    for lang in ("ko", "ja", "en"):
+        assert lang in preferred_langs_for(lang), f"{lang} 的裸碼應保留（人工階段可用）"
+
+    # de / fr / nl 保留裸碼後備（實測部分可用）
+    for lang in ("de", "fr", "nl"):
+        assert lang in preferred_langs_for(lang), f"{lang} 的裸碼應保留為後備"
+
+    # 區碼變體與 -orig 區碼變體都有列
+    assert "ko-KR-orig" in preferred_langs_for("ko")
+    assert "ja-JP-orig" in preferred_langs_for("ja")
+    assert "de-DE" in preferred_langs_for("de")
 
 
 def test_preferred_langs_for_unknown_raises():
@@ -863,6 +883,131 @@ def test_preferred_langs_for_unknown_raises():
 
     with pytest.raises(ValueError, match="未知來源語言"):
         preferred_langs_for("xx")
+
+
+# ── 工單 11 修復包：守區碼軌（bug 2）─────────────────────────────
+
+
+def test_pick_source_explicit_ko_matches_region_track():
+    """守：source_lang=ko 在只有 ko-KR-orig 時要選到它。
+
+    YouTube 真實字幕軌多為 ko-KR（不是裸 ko）。只列裸碼會選不到而退回 whisper，
+    白白花時間下載音訊 + GPU 轉錄，等於明確模式失效。
+    """
+    from youtube_summary.vtt import pick_source
+
+    r = pick_source({"subtitles": {"ko-KR-orig": [{"ext": "vtt"}]}}, "ko")
+    assert r["kind"] == "manual", f"ko-KR-orig 應被選中，得到 {r}"
+    assert r["lang"] == "ko-KR-orig"
+
+
+def test_pick_source_explicit_ja_matches_region_track():
+    """守：source_lang=ja 在只有 ja-JP-orig 時要選到它。"""
+    from youtube_summary.vtt import pick_source
+
+    r = pick_source({"automatic_captions": {"ja-JP-orig": [{"ext": "vtt"}]}}, "ja")
+    assert r["kind"] == "auto", f"ja-JP-orig 應被選中，得到 {r}"
+    assert r["lang"] == "ja-JP-orig"
+
+
+def test_preferred_langs_for_accepts_list():
+    """守：preferred_langs_for 接受 list（使用者 2026-12-07 裁定 C）。"""
+    from youtube_summary.vtt import preferred_langs_for
+
+    merged = preferred_langs_for(["ko", "en"])
+    assert merged[0] == "ko-orig", "清單順序必須保留（第一個語言優先）"
+    assert "ko-KR-orig" in merged
+    assert "en-US-orig" in merged
+    # 去重：en-orig 不得出現兩次
+    assert merged.count("en-orig") == 1
+    # ko/en 的裸碼保留在表中（人工階段可用），合併結果應含它們
+    assert "ko" in merged and "en" in merged
+
+
+def test_orig_track_preferred_over_bare_lang():
+    """同一個軌類內同時有 de 與 de-orig 時，必須選 de-orig。
+
+    2026-12-07 實測 6 語言 × 1-3 支影片（下載 URL 驗證）：
+        de   裸碼 1/3 可用    -orig 3/3 可用
+    裸碼的 URL 常回 HLS 播放清單（#EXTM3U）或 HTML 錯誤頁，不是 VTT 字幕。
+
+    同一個軌類內同時有 de 與 de-orig 時，必須選 de-orig。
+    用 de 而不是 ko：ko 的裸碼保留在表中，但 ko-orig 排在前面，兩者不會同時被選中，因此要用 de 才能測到排序。
+    """
+    from youtube_summary.vtt import pick_source
+
+    # 自動字幕：de 與 de-orig 同時存在
+    meta = {"automatic_captions": {"de": [{"ext": "vtt"}], "de-orig": [{"ext": "vtt"}]}}
+    r = pick_source(meta, "de")
+    assert r["lang"] == "de-orig", f"同時存在時必須選 -orig，得到 {r}"
+    assert r["kind"] == "auto"
+
+    # 人工字幕：de 與 de-orig 同時存在（同一軌類內也要 -orig 優先）
+    meta2 = {"subtitles": {"de": [{"ext": "vtt"}], "de-orig": [{"ext": "vtt"}]}}
+    r2 = pick_source(meta2, "de")
+    assert r2["lang"] == "de-orig", f"人工軌類內也要 -orig 優先，得到 {r2}"
+    assert r2["kind"] == "manual"
+
+
+def test_bare_ko_falls_back_to_whisper_not_broken_track():
+    """守：自動階段排除 ko 裸碼，只有自動裸碼時退 whisper（不選壞軌）。
+
+    自動階段排除 ko 裸碼（實測 0/3 不可用：URL 回 HLS 播放清單或 HTML 錯誤頁，
+    parse_vtt 得 0 段）。沒有 -orig 時要退 whisper，不可選到壞軌硬失敗。
+    """
+    from youtube_summary.vtt import pick_source
+
+    meta = {"automatic_captions": {"ko": [{"ext": "vtt"}]}}
+    r = pick_source(meta, "ko")
+    assert r["kind"] == "whisper", f"ko 裸碼不可用，應退 whisper，得到 {r}"
+    assert r["lang"] == ""
+
+
+def test_bare_de_still_used_when_orig_missing():
+    """守：de 裸碼保留為後備，沒有 -orig 時仍可用。
+
+    de 實測 1/3 可用，保留裸碼後備；沒有 -orig 時仍要能用裸碼，
+    否則所有 de 影片都會無謂地走 whisper。
+    """
+    from youtube_summary.vtt import pick_source
+
+    meta = {"automatic_captions": {"de": [{"ext": "vtt"}]}}
+    r = pick_source(meta, "de")
+    assert r["kind"] == "auto", f"de 裸碼應可用，得到 {r}"
+    assert r["lang"] == "de"
+
+
+def test_preferred_langs_for_empty_list_raises():
+    """守：preferred_langs_for 對空清單拋 ValueError（不靜默回空）。"""
+    import pytest
+    from youtube_summary.vtt import preferred_langs_for
+
+    with pytest.raises(ValueError):
+        preferred_langs_for([])
+
+
+def test_pick_source_accepts_list_source_lang():
+    """守：pick_source 的 source_lang 接受 list，不拋 TypeError。"""
+    from youtube_summary.vtt import pick_source
+
+    r = pick_source({"subtitles": {"en-US-orig": [{"ext": "vtt"}]}}, ["ko", "en"])
+    assert r["kind"] == "manual", f"清單模式應選到 en-US-orig，得到 {r}"
+    assert r["lang"] == "en-US-orig"
+
+
+# ── 工單 11 修復包：守 reason 訊息（bug 1）──────────────────────
+
+
+def test_explicit_reason_interpolates_lang():
+    """守 MUTATE: reason_no_f_prefix。reason 必須展開 {lang}，不能是字面。"""
+    from youtube_summary.vtt import pick_source
+
+    r = pick_source({"subtitles": {"ko-orig": [{"ext": "vtt"}]}}, "ko")
+    assert "{lang}" not in r["reason"], f"reason 沒有展開：{r['reason']!r}"
+    assert "ko-orig" in r["reason"], f"reason 應含實際語言：{r['reason']!r}"
+
+    r2 = pick_source({"automatic_captions": {"ko-orig": [{"ext": "vtt"}]}}, "ko")
+    assert "{lang}" not in r2["reason"], f"reason 沒有展開：{r2['reason']!r}"
 
 
 def test_pick_source_explicit_ko_does_not_fallback_to_en():
@@ -878,14 +1023,17 @@ def test_pick_source_explicit_ko_does_not_fallback_to_en():
     assert r["lang"] == ""
 
 
-def test_pick_source_explicit_ko_finds_ko():
-    """守 MUTATE: explicit_ignores_own_lang。指定 ko 且有 ko 字幕時要拿。"""
+def test_pick_source_explicit_ko_finds_ko_orig():
+    """守 MUTATE: explicit_ignores_own_lang。指定 ko 且有 ko 字幕時要拿。
+
+    ko 的自動裸碼實測不可用，pick_source 在自動階段排除它，實際可用的是 ko-orig。
+    """
     from youtube_summary.vtt import pick_source
 
-    meta = {"subtitles": {"ko": [{}], "en": [{}]}}
+    meta = {"subtitles": {"ko-orig": [{}], "en": [{}]}}
     r = pick_source(meta, source_lang="ko")
     assert r["kind"] == "manual"
-    assert r["lang"] == "ko"
+    assert r["lang"] == "ko-orig"
 
 
 def test_pick_source_explicit_zh_prefers_zh_tw():
@@ -898,13 +1046,16 @@ def test_pick_source_explicit_zh_prefers_zh_tw():
 
 
 def test_pick_source_explicit_falls_to_auto_captions():
-    """守 MUTATE: explicit_skips_auto。manual 沒有但 auto 有時要拿 auto。"""
+    """守 MUTATE: explicit_skips_auto。manual 沒有但 auto 有時要拿 auto。
+
+    自動階段排除 ko 裸碼，改用 ko-orig（實測可用的形式）。
+    """
     from youtube_summary.vtt import pick_source
 
-    meta = {"automatic_captions": {"ko": [{}]}}
+    meta = {"automatic_captions": {"ko-orig": [{}]}}
     r = pick_source(meta, source_lang="ko")
     assert r["kind"] == "auto"
-    assert r["lang"] == "ko"
+    assert r["lang"] == "ko-orig"
 
 
 def test_pick_source_explicit_unknown_lang_raises():
@@ -940,3 +1091,46 @@ def test_pick_source_signature_has_no_prefer():
     params = inspect.signature(pick_source).parameters
     assert "prefer" not in params, f"prefer 仍在簽章：{list(params)}"
     assert "source_lang" in params
+
+
+def test_manual_bare_ko_beats_auto_orig():
+    """守：人工軌的裸碼優先於自動軌的 -orig（明確模式人工階段可用裸碼）。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {
+        "subtitles": {"ko": [{"ext": "vtt"}]},
+        "automatic_captions": {"ko-orig": [{"ext": "vtt"}]},
+    }
+    r = pick_source(meta, "ko")
+    assert r["kind"] == "manual", f"人工裸碼 ko 應優先於自動 -orig，得到 {r}"
+    assert r["lang"] == "ko"
+
+
+def test_manual_bare_en_is_reachable():
+    """守：明確模式人工階段可選到 en 裸碼（裁定 A 恢復）。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {"subtitles": {"en": [{"ext": "vtt"}]}, "automatic_captions": {}}
+    r = pick_source(meta, "en")
+    assert r["kind"] == "manual", f"人工 en 裸碼應被選中，得到 {r}"
+    assert r["lang"] == "en"
+
+
+def test_manual_region_ja_jp_is_reachable():
+    """守：明確模式人工階段可選到 ja-JP 區碼（裁定 A 恢復）。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {"subtitles": {"ja-JP": [{"ext": "vtt"}]}, "automatic_captions": {}}
+    r = pick_source(meta, "ja")
+    assert r["kind"] == "manual", f"人工 ja-JP 應被選中，得到 {r}"
+    assert r["lang"] == "ja-JP"
+
+
+def test_auto_bare_en_excluded_falls_to_whisper():
+    """守：自動階段排除 en 裸碼（實測 URL 不可用），只有自動裸碼時退 whisper。"""
+    from youtube_summary.vtt import pick_source
+
+    meta = {"subtitles": {}, "automatic_captions": {"en": [{"ext": "vtt"}]}}
+    r = pick_source(meta, "en")
+    assert r["kind"] == "whisper", f"自動 en 裸碼應被排除，得到 {r}"
+    assert r["lang"] == ""
