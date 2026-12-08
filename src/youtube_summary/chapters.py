@@ -92,9 +92,24 @@ def _estimate_n(duration_sec: float, n_segments: int,
     return max(1, min(by_duration, by_segments, max_chapters))
 
 
+_CHAPTER_WORD = {"zh": "第 {n} 章", "ja": "第 {n} 章", "ko": "{n}장", "en": "Chapter {n}"}
+# 其餘（de/fr/nl/other/None）退回 "Chapter {n}"
+
+
+def _chapter_label(n: int, lang: str | None) -> str:
+    """章節的自動編號標題；跟隨來源語言（使用者 2026-12-08 裁定 A）。
+
+    lang 是內部代碼（zh/en/ja/ko/de/fr/nl），可能為 None 或 "other"。
+    其他語言的譯文由 translate_summary 在翻譯階段自然補上。
+    """
+    tpl = _CHAPTER_WORD.get((lang or "").lower(), "Chapter {n}")
+    return tpl.format(n=n)
+
+
 # ── official chapters ────────────────────────────────────────────
 
-def _convert_official(meta_chapters: list[dict], transcript: list[dict]) -> list[dict]:
+def _convert_official(meta_chapters: list[dict], transcript: list[dict],
+                      lang: str | None = None) -> list[dict]:
     """Convert official chapters from metadata to standard chapter format.
 
     Filters out titles matching ^<.*>$. If the first original chapter is
@@ -157,7 +172,7 @@ def _convert_official(meta_chapters: list[dict], transcript: list[dict]) -> list
 
         chapters.append({
             "index": len(chapters),
-            "title": chap.get("title", ""),
+            "title": str(chap.get("title") or "").strip() or _chapter_label(len(chapters) + 1, lang),
             "start": start_time_out,
             "end": end,
             "text": text_content,
@@ -189,7 +204,7 @@ def _parse_llm_chapters(raw_text: str, transcript: list[dict], meta: dict) -> li
             return None
         title = item.get("title")
         start_index = item.get("start_index")
-        if not isinstance(title, str) or not isinstance(start_index, int):
+        if not isinstance(title, str) or not title.strip() or not isinstance(start_index, int):
             return None
         parsed.append({"title": title, "start_index": start_index})
 
@@ -284,7 +299,7 @@ def _fill_gaps(chapters: list[dict], transcript: list[dict]) -> None:
 
 # ── even split ────────────────────────────────────────────────────
 
-def _even_split(transcript: list[dict], n: int) -> list[dict]:
+def _even_split(transcript: list[dict], n: int, lang: str | None = None) -> list[dict]:
     """Split transcript into n roughly equal chapters."""
     total = len(transcript)
     if total == 0 or n <= 0:
@@ -320,7 +335,7 @@ def _even_split(transcript: list[dict], n: int) -> list[dict]:
 
         chapters.append({
             "index": i,
-            "title": f"第 {i + 1} 章",
+            "title": _chapter_label(i + 1, lang),
             "start": start_time,
             "end": end_time,
             "text": text_content,
@@ -362,7 +377,8 @@ def _build_topic_prompt(transcript: list[dict], n: int) -> str:
     )
 
 
-def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str]) -> list[dict]:
+def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str],
+                 lang: str | None = None) -> list[dict]:
     """Split transcript into chapters using LLM for topic boundaries."""
     prompt = _build_topic_prompt(transcript, n)
 
@@ -374,7 +390,7 @@ def _topic_split(transcript: list[dict], n: int, llm_call: Callable[[str], str])
 
     if chapters is None:
         # Fall back to even split
-        return _even_split(transcript, n)
+        return _even_split(transcript, n, lang)
 
     # Fill gaps
     _fill_gaps(chapters, transcript)
@@ -480,7 +496,8 @@ def _widen_offsets(part: list[dict], origin: float) -> list[dict]:
 
 def _segment_topic_split(transcript: list[dict],
                          llm_call: Callable[[str], str],
-                         target_sec: float = _SEGMENT_TARGET_SEC
+                         target_sec: float = _SEGMENT_TARGET_SEC,
+                         lang: str | None = None
                         ) -> list[dict]:
     """分段跑 _topic_split，再把結果接起來。
 
@@ -491,7 +508,7 @@ def _segment_topic_split(transcript: list[dict],
     if len(parts) <= 1:
         duration = transcript[-1]["end"] - transcript[0]["start"]
         n = _estimate_n(duration, len(transcript))
-        return _topic_split(transcript, n, llm_call)
+        return _topic_split(transcript, n, llm_call, lang)
 
     merged: list[dict] = []
     for part in parts:
@@ -499,7 +516,7 @@ def _segment_topic_split(transcript: list[dict],
         local = _widen_offsets(part, offset)
         duration = local[-1]["end"] - local[0]["start"]
         n = _estimate_n(duration, len(local))
-        chapter_parts = _topic_split(local, n, llm_call)
+        chapter_parts = _topic_split(local, n, llm_call, lang)
         for ch in chapter_parts:
             start_abs = ch["start"] + offset
             end_abs = ch["end"] + offset
@@ -622,7 +639,8 @@ def _default_llm_call(prompt: str) -> str:
 # ── public API ────────────────────────────────────────────────────
 
 def split_chapters(meta: dict, transcript: list[dict],
-                   llm_call: Callable[[str], str] | None = None) -> list[dict]:
+                   llm_call: Callable[[str], str] | None = None,
+                   lang: str | None = None) -> list[dict]:
     """Split transcript into chapters.
 
     Returns [{"index", "title", "start", "end", "text", "source"}]
@@ -634,9 +652,10 @@ def split_chapters(meta: dict, transcript: list[dict],
 
     # Less than 3 segments → single chapter with video title
     if len(transcript) < 3:
+        title = str(meta.get("title") or "").strip() or _chapter_label(1, lang)
         return [{
             "index": 0,
-            "title": meta.get("title", ""),
+            "title": title,
             "start": transcript[0]["start"],
             "end": transcript[-1]["end"],
             "text": "".join(t["text"] for t in transcript),
@@ -652,7 +671,7 @@ def split_chapters(meta: dict, transcript: list[dict],
     # Try official chapters first
     meta_chapters = meta.get("chapters")
     if meta_chapters:
-        official = _convert_official(meta_chapters, transcript)
+        official = _convert_official(meta_chapters, transcript, lang)
         if len(official) >= 2:
             return official
 
@@ -667,10 +686,10 @@ def split_chapters(meta: dict, transcript: list[dict],
     # length）。超過門檻就分段各自切，再串接。邊界落在段落之間，
     # 不會切斷句子，所以段落之間不重疊、不需要去重。
     if duration > _SEGMENT_TARGET_SEC:
-        chapters = _segment_topic_split(transcript, llm_call)
+        chapters = _segment_topic_split(transcript, llm_call, lang=lang)
     else:
         n = _estimate_n(duration, len(transcript))
-        chapters = _topic_split(transcript, n, llm_call)
+        chapters = _topic_split(transcript, n, llm_call, lang)
 
     # Ensure gaps are filled
     _fill_gaps(chapters, transcript)

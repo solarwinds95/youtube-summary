@@ -473,7 +473,7 @@ def test_segment_topic_split_merges_with_absolute_time(monkeypatch):
 
     calls = []
 
-    def fake_topic(transcript, n, llm_call):
+    def fake_topic(transcript, n, llm_call, lang=None):
         calls.append(len(transcript))
         # 每段固定切成 2 章，時間取該段首尾
         mid = len(transcript) // 2
@@ -508,12 +508,12 @@ def test_split_chapters_uses_segments_for_long_video(monkeypatch):
 
     seen = {}
 
-    def fake_segment(transcript, llm_call, target_sec=None):
+    def fake_segment(transcript, llm_call, target_sec=None, lang=None):
         seen["segmented"] = True
         return [{"index": 0, "title": "X", "start": 0, "end": transcript[-1]["end"],
                  "text": "", "source": "topic"}]
 
-    def fake_single(transcript, n, llm_call):
+    def fake_single(transcript, n, llm_call, lang=None):
         seen["single"] = True
         return []
 
@@ -539,7 +539,7 @@ def test_split_chapters_short_video_unchanged(monkeypatch):
         seen["segmented"] = True
         return []
 
-    def fake_single(transcript, n, llm_call):
+    def fake_single(transcript, n, llm_call, lang=None):
         seen["single"] = True
         return [{"index": 0, "title": "X", "start": 0, "end": transcript[-1]["end"],
                  "text": "", "source": "topic"}]
@@ -565,7 +565,7 @@ def test_segment_topic_split_text_timed_uses_absolute_time(monkeypatch):
     """
     from youtube_summary import chapters as C
 
-    def fake_topic(transcript, n, llm_call):
+    def fake_topic(transcript, n, llm_call, lang=None):
         # 回一章，涵蓋整段；故意讓 text_timed 用平移後的時間（模擬原行為）
         return [{
             "index": 0, "title": "A",
@@ -597,7 +597,7 @@ def test_segment_topic_split_keeps_every_segment(monkeypatch):
 
     calls = {"n": 0}
 
-    def fake_topic(transcript, n, llm_call):
+    def fake_topic(transcript, n, llm_call, lang=None):
         calls["n"] += 1
         # 每段切成 2 章，各半
         mid = len(transcript) // 2
@@ -629,7 +629,7 @@ def test_zero_length_chapter_skipped_not_dumping_whole_part(monkeypatch):
     """
     from youtube_summary import chapters as C
 
-    def fake_topic(transcript, n, llm_call):
+    def fake_topic(transcript, n, llm_call, lang=None):
         # 模擬 LLM 回重複索引：第一章正常，第二章 start==end
         mid = len(transcript) // 2
         return [
