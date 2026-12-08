@@ -58,10 +58,15 @@ def validate_out_langs(langs: list[str]) -> None:
 
 
 def needs_translation(src_lang: str, target: str) -> bool:
-    """中文來源：只有 zh-TW 原樣不翻；外語來源：恆需翻譯。"""
-    if src_lang == "zh":
-        return target != "zh-TW"
-    return True                    # 外語來源恆需翻
+    """zh-TW 永遠不是翻譯目標（它是所有譯文的來源）；其餘目標都要翻。
+
+    2026-12-08 修訂：舊版對外語來源回 True，會把 summarize_chapter 已產生的
+    中文摘要再「中翻中」一次，違反 D10（預設 zh-TW 零次 LLM 呼叫），
+    且每翻一次都有用詞漂移的損耗。
+    """
+    if target == "zh-TW":
+        return False
+    return True
 
 
 _WHISPER_LANGS = ("zh", "en", "de", "fr", "nl", "ja", "ko")

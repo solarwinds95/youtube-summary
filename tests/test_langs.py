@@ -104,9 +104,9 @@ def test_needs_translation_zh_to_zh_cn_true():
     assert needs_translation("zh", "zh-CN") is True
 
 
-def test_needs_translation_foreign_source_always_true():
-    """守 MUTATE: foreign_always_translate。外語來源→任何 target 都要翻（含 en→en）。"""
-    assert needs_translation("en", "zh-TW") is True
+def test_needs_translation_foreign_source_except_zh_tw():
+    """外語來源：非 zh-TW 目標都要翻；zh-TW 永不翻（見 parametrized 測試）。"""
+    assert needs_translation("en", "zh-TW") is False
     assert needs_translation("en", "en") is True
     assert needs_translation("de", "de") is True
 
@@ -183,3 +183,12 @@ def test_normalize_rejects_lookalike_prefix():
         normalize_source_lang("zhx")
     with pytest.raises(CLIError):
         normalize_source_lang("english")
+
+@pytest.mark.parametrize("src", ["zh", "en", "ja", "ko", "de", "fr", "nl"])
+def test_needs_translation_zh_tw_never_target(src):
+    """zh-TW 永遠不是翻譯目標，不論來源語言。
+
+    守的突變：needs_translation 第一行 `if target == "zh-TW": return False`
+    被移除（或改成 return True）→ 本測試必紅。
+    """
+    assert needs_translation(src, "zh-TW") is False
