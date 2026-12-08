@@ -568,12 +568,7 @@ def test_command_in_allowed_binaries_is_compliant(tmp_path, monkeypatch):
     )
     violations = check_local_only(config, out_dir)
     # yt-dlp in whitelist should be OK when no baseUrl
-    # Currently may fail if yt-dlp not installed; skip if so
-    import shutil
-    if shutil.which("/opt/homebrew/bin/yt-dlp"):
-        assert violations == [], f"Expected no violations for whitelisted command, got {violations}"
-    else:
-        pytest.skip("yt-dlp not installed, skipping binary whitelist test")
+    assert violations == [], f"Expected no violations for whitelisted command, got {violations}" 
 
 
 def test_command_not_in_allowed_binaries_is_violation(tmp_path, monkeypatch):

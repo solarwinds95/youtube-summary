@@ -677,7 +677,7 @@ def test_fetch_audio_original_preserved_on_ffmpeg_failure(monkeypatch, tmp_path)
 
 
 def test_fetch_audio_ffmpeg_timeout_raises_network_error(monkeypatch, tmp_path):
-    """S5: ffmpeg timeout should raise FetchError, not leak original file."""
+    """S5: ffmpeg timeout should raise FetchError。原始檔可能在例外清理中被移除，不在此斷言。"""
     import subprocess
 
     downloaded = tmp_path / "abc123.wav"
@@ -692,14 +692,10 @@ def test_fetch_audio_ffmpeg_timeout_raises_network_error(monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "run", fake_run)
     from youtube_summary.fetch import fetch_audio
 
-    try:
-        result = fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
-        assert False, "Should have raised FetchError"
-    except Exception:
-        pass  # Expected
-
-    # Original file state depends on implementation, but error should be raised
-    assert downloaded.exists() or True  # File may or may not exist depending on cleanup
+    with pytest.raises(FetchError) as excinfo:
+        fetch_audio("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path)
+    assert excinfo.value.kind == "unknown", \
+        f"expected kind=unknown, got {excinfo.value.kind}" 
 
 
 def test_evil_host_is_rejected():
