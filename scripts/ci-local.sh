@@ -100,7 +100,21 @@ make_candidate() {
   mkdir -p "$dir" || return 1
   git archive "$ref" | tar -x -C "$dir" || return 1
   if [ "$kind" = "worktree" ]; then
+    # git apply 必須在「是 repo 的目錄」裡跑。$dir 在 $TMPDIR 下、不是 repo，
+    # 沒有 init 時 git 會往上找父層 repo，找不到就靜默失敗（--allow-empty 讓
+    # 它 rc=0）。2026-12-08 實際踩到：副本的 render_common.py 還是舊版，
+    # ci-local 卻報 pytest FAIL——驗的是一個沒有套用改動的 HEAD。
+    ( cd "$dir" && git init -q . ) || return 1
     git diff HEAD --binary | ( cd "$dir" && git apply --allow-empty - ) || return 1
+    # 確認改動真的進去了：至少一個被改的檔內容要與工作區一致
+    local first_changed
+    first_changed="$(git diff --name-only HEAD | head -1)"
+    if [ -n "$first_changed" ]; then
+      if ! cmp -s "$dir/$first_changed" "$first_changed"; then
+        echo "✗ 工作區改動套用失敗：$first_changed 在副本裡仍與工作區不同" >&2
+        return 1
+      fi
+    fi
     git ls-files --others --exclude-standard -z | while IFS= read -r -d '' f; do
       mkdir -p "$dir/$(dirname "$f")"
       cp "$f" "$dir/$f"
