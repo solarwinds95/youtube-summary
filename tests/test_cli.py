@@ -452,9 +452,9 @@ def test_main_passes_source_lang_not_user_preference(monkeypatch, tmp_path):
     monkeypatch.setattr(
         cli, "summarize_all",
         lambda *a, **k: (
-            [{"index": 0, "title": "c", "start": 0.0,
-              "end": 10.0, "text": "hi", "zh": "s",
-              "en": None}], "總結"))
+            [{"index": 0, "title": {"zh-TW": "c"}, "start": 0.0,
+              "end": 10.0, "text": "hi", "lang": "zh-TW",
+              "body": {"zh-TW": "s"}}], "總結"))
     monkeypatch.setattr(cli, "render_markdown", lambda *a, **k: md)
     code = cli.main(
         ["https://www.youtube.com/watch?v=dQw4w9WgXcQ", "-o",
@@ -1076,7 +1076,7 @@ def test_openc_gets_language_code_not_track_name(monkeypatch, tmp_path):
             cli.main()
 
     assert seen.get("acq_lang") == "de-orig", f"fetch_subs 要 track 名，實際 {seen}"
-    assert seen.get("meta_lang") == "de", f"OpenCC 要語言碼，實際 {seen}"
+    assert seen.get("meta_lang") == "zh-TW", f"標題繁化用 zh-TW，實際 {seen}"
     assert seen.get("sum_lang") == "de", f"摘要要語言碼，實際 {seen}"
 
 
@@ -1129,7 +1129,7 @@ def test_default_lang_none_keeps_zh_for_metadata_and_summary(monkeypatch, tmp_pa
         cli.main()
 
     assert meta_langs, "metadata 應有語言紀錄"
-    assert all(lang == "zh" for lang in meta_langs), (
+    assert all(lang == "zh-TW" for lang in meta_langs), (
         f"metadata 應全為 zh，實際 {meta_langs!r}"
     )
     assert sum_langs, "摘要應有語言紀錄"

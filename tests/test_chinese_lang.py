@@ -34,18 +34,26 @@ def test_missing_lang_key_is_not_chinese():
 
 
 def test_summarize_uses_the_shared_helper():
-    """summarize 不該再有自己的一份。"""
+    """summarize 不再使用 is_chinese_lang（工單 04 移除英文路徑後已無呼叫端）。"""
     import youtube_summary.summarize as s
 
     assert not hasattr(s, "_is_chinese_lang"), "summarize 仍有私有 _is_chinese_lang"
-    assert hasattr(s, "is_chinese_lang"), "summarize 沒有 import 共用版"
+    assert not hasattr(s, "is_chinese_lang"), \
+        "summarize 已無使用者，不該再 import is_chinese_lang"
 
 
 def test_same_helper_object_everywhere():
-    """渲染層與摘要層用的是同一個函式物件，不是各自同名。"""
+    """is_chinese_chapter 仍定義在 render_common，但 renderer 不再 import 它。
+
+    工單 04 移除 summarize 的 is_chinese_lang 依賴，工單 05 移除 renderer 的
+    is_chinese_chapter 閘門。定義本身保留（其他模組可能還用），但已無呼叫端。
+    """
     import youtube_summary.render_common as rc
     import youtube_summary.render_md as rm
-    import youtube_summary.summarize as sm
+    import youtube_summary.render_html as rh
+    import youtube_summary.render_pdf as rp
 
-    assert sm.is_chinese_lang is rc.is_chinese_lang
-    assert rm.is_chinese_chapter is rc.is_chinese_chapter
+    assert hasattr(rc, "is_chinese_chapter"), "render_common 必須保留定義"
+    for mod in (rm, rh, rp):
+        assert not hasattr(mod, "is_chinese_chapter"), \
+            f"{mod.__name__} 不該再 import is_chinese_chapter（閘門已移除）"

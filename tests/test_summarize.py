@@ -16,7 +16,6 @@ def _as_json(summary: str) -> str:
 from youtube_summary.summarize import (
     SummaryError,
     _provenance_warning,
-    add_english,
     summarize_chapter,
     summarize_overall,
 )
@@ -52,10 +51,40 @@ def test_chinese_source_has_no_en():
     log = _CallLog(default_zh="這段講了什麼")
     chapter = {"title": "第一章", "text": "逐字稿內容……"}
     result = summarize_chapter(chapter, "zh", llm_call=log)
-    assert result["zh"] == "這段講了什麼"
-    assert result["en"] is None
+    assert result["body"]["zh-TW"] == "這段講了什麼"
     # 只呼叫一次（不產英文）
     assert len(log.calls) == 1
+
+
+def test_chapter_title_is_language_dict():
+    """title 必須是 {lang: str} 的 dict，不是裸字串。
+
+    守的突變：`result["title"] = {"zh-TW": chapter.get("title", "")}`
+    被改成 `result["title"] = chapter.get("title", "")` → 本測試必紅。
+
+    為什麼重要：renderer 讀 `chapter["title"]["zh-TW"]`，若 title 是字串
+    會直接 KeyError 或輸出 str(dict) 的殘骸。
+    """
+    log = _CallLog(default_zh="摘要")
+    chapter = {"title": "第一章標題", "text": "逐字稿……"}
+    result = summarize_chapter(chapter, "zh", llm_call=log)
+    assert isinstance(result["title"], dict), \
+        f"title 必須是 dict，實際 {type(result['title']).__name__}"
+    assert result["title"]["zh-TW"] == "第一章標題"
+    assert isinstance(result["body"], dict), \
+        f"body 必須是 dict，實際 {type(result['body']).__name__}"
+    assert result["body"]["zh-TW"] == "摘要"
+
+
+def test_chapter_output_has_no_legacy_zh_en_keys():
+    """舊鍵 zh / en 必須消失，否則 renderer 會讀到兩套格式。
+
+    守的突變：把 result["body"] 退回 result["zh"] → 本測試必紅。
+    """
+    log = _CallLog(default_zh="摘要")
+    result = summarize_chapter({"title": "T", "text": "x"}, "zh", llm_call=log)
+    assert "zh" not in result, f"殘留舊鍵 zh：{result.get('zh')!r}"
+    assert "en" not in result, f"殘留舊鍵 en：{result.get('en')!r}"
 
 
 def test_english_source_has_both():
@@ -63,10 +92,10 @@ def test_english_source_has_both():
     log = _CallLog(default_zh="English chapter summary")
     chapter = {"title": "Chapter 1", "text": "transcript content……"}
     result = summarize_chapter(chapter, "en", llm_call=log)
-    assert result["zh"] == "English chapter summary"
-    assert result["en"] is not None
-    # 中文摘要 + 英文翻譯 = 兩次呼叫
-    assert len(log.calls) == 2
+    assert result["body"]["zh-TW"] == "English chapter summary"
+    assert "body" in result
+    # 只產出中文摘要，不再翻譯 = 一次呼叫
+    assert len(log.calls) == 1
 
 
 def test_other_language_source_has_both():
@@ -75,9 +104,10 @@ def test_other_language_source_has_both():
         log = _CallLog(default_zh="Non-Chinese summary")
         chapter = {"title": "タイトル", "text": "トランスクリプト……"}
         result = summarize_chapter(chapter, lang, llm_call=log)
-        assert result["zh"] == "Non-Chinese summary"
-        assert result["en"] is not None
-        assert len(log.calls) == 2
+        assert result["body"]["zh-TW"] == "Non-Chinese summary"
+        assert "body" in result
+        # 只產出中文摘要，不再翻譯 = 一次呼叫
+        assert len(log.calls) == 1
 
 
 def test_empty_summary_raises():
@@ -101,8 +131,8 @@ def test_whitespace_summary_raises():
 def test_summarize_overall_returns_string():
     log = _CallLog(default_overall="這是整體總結")
     chapters = [
-        {"zh": "第一章摘要", "text": "章一逐字稿"},
-        {"zh": "第二章摘要", "text": "章二逐字稿"},
+        {"body": {"zh-TW": "第一章摘要"}, "text": "章一逐字稿"},
+        {"body": {"zh-TW": "第二章摘要"}, "text": "章二逐字稿"},
     ]
     meta = {"title": "測試影片"}
     result = summarize_overall(chapters, meta, llm_call=log)
@@ -116,8 +146,8 @@ def test_overall_uses_summaries_not_transcript():
     """整體總結只餵章節摘要，不餵逐字稿。"""
     log = _CallLog(default_overall="總結")
     chapters = [
-        {"zh": "ZH-SUMMARY-ONE", "text": "TRANSCRIPT-TEXT-ONE"},
-        {"zh": "ZH-SUMMARY-TWO", "text": "TRANSCRIPT-TEXT-TWO"},
+        {"body": {"zh-TW": "ZH-SUMMARY-ONE"}, "text": "TRANSCRIPT-TEXT-ONE"},
+        {"body": {"zh-TW": "ZH-SUMMARY-TWO"}, "text": "TRANSCRIPT-TEXT-TWO"},
     ]
     meta = {"title": "測試影片"}
     summarize_overall(chapters, meta, llm_call=log)
@@ -138,49 +168,9 @@ def test_summarize_overall_empty_chapters_raises():
 def test_summarize_overall_empty_result_raises():
     """summarize_overall 回空字串 → SummaryError。"""
     log = _CallLog(default_overall="")
-    chapters = [{"zh": "摘要", "text": "內容"}]
+    chapters = [{"body": {"zh-TW": "摘要"}, "text": "內容"}]
     with pytest.raises(SummaryError):
         summarize_overall(chapters, {"title": "x"}, llm_call=log)
-
-
-# ── add_english ────────────────────────────────────────────────
-
-def test_add_english_skips_chinese():
-    """中文原片：add_english 不補英文，en 保持 None。"""
-    log = _CallLog()
-    chapters = [
-        {"lang": "zh", "zh": "中文摘要一", "en": None},
-        {"lang": "zh-TW", "zh": "中文摘要二", "en": None},
-    ]
-    result = add_english(chapters, llm_call=log)
-    assert len(result) == 2
-    assert result[0]["en"] is None
-    assert result[1]["en"] is None
-    # 不應該呼叫 llm_call（沒有非中文章節需要英文）
-    assert len(log.calls) == 0
-
-
-def test_add_english_adds_to_non_chinese():
-    """非中文章節：補英文。"""
-    log = _CallLog(default_zh="English translation")
-    chapters = [
-        {"lang": "en", "zh": "英文章節中文摘要", "en": None},
-    ]
-    result = add_english(chapters, llm_call=log)
-    assert result[0]["en"] == "English translation"
-    # 應該有一次呼叫（補英文）
-    assert len(log.calls) == 1
-
-
-def test_add_english_skips_if_en_exists():
-    """已有英文的章節不重複產生。"""
-    log = _CallLog()
-    chapters = [
-        {"lang": "en", "zh": "摘要", "en": "已有英文"},
-    ]
-    result = add_english(chapters, llm_call=log)
-    assert result[0]["en"] == "已有英文"
-    assert len(log.calls) == 0
 
 
 # ── provenance warnings ────────────────────────────────────────
@@ -225,10 +215,9 @@ def test_zh_contains_only_chinese_not_english():
     chapter = {"title": "T", "text": "hello", "start": 0, "end": 1}
     out = summarize_chapter(chapter, "en", fake_llm)
 
-    assert out["zh"] == "這是一段中文摘要。"
-    assert "This is" not in out["zh"]
-    assert out["zh"].isascii() is False  # 有中文字元
-    assert out["en"] == "This is an English summary."
+    assert out["body"]["zh-TW"] == "這是一段中文摘要。"
+    assert "This is" not in out["body"]["zh-TW"]
+    assert out["body"]["zh-TW"].isascii() is False  # 有中文字元
 
 
 def test_chapter_prompt_does_not_ask_for_english():
@@ -248,24 +237,6 @@ def test_chapter_prompt_does_not_ask_for_english():
     assert "English" not in first_prompt
 
 
-def test_translation_prompt_contains_only_zh_summary():
-    """第二輪 prompt 只能是「中文摘要 + 翻譯指令」，不能帶原文逐字稿。"""
-    from youtube_summary.summarize import summarize_chapter
-
-    captured = []
-    def fake_llm(prompt):
-        captured.append(prompt)
-        return _as_json("中文摘要內容") if len(captured) == 1 else "English translation"
-
-    chapter = {"title": "UniqueTitle", "text": "UniqueTranscriptText", "start": 0, "end": 1}
-    summarize_chapter(chapter, "en", fake_llm)
-
-    second_prompt = captured[1]
-    assert "中文摘要內容" in second_prompt
-    assert "UniqueTranscriptText" not in second_prompt
-    assert "UniqueTitle" not in second_prompt
-
-
 def test_chinese_video_skips_translation_call():
     """中文片只呼叫一次 LLM，en 為 None。"""
     from youtube_summary.summarize import summarize_chapter
@@ -279,8 +250,7 @@ def test_chinese_video_skips_translation_call():
     out = summarize_chapter(chapter, "zh-TW", fake_llm)
 
     assert len(calls) == 1
-    assert out["en"] is None
-    assert out["zh"] == "中文摘要"
+    assert out["body"]["zh-TW"] == "中文摘要"
 
 
 # ── prompt 品質（防申報與防幻覺）──────────────────────────
@@ -308,24 +278,6 @@ def test_chapter_prompt_mentions_numbers_unconditionally():
     assert "每一個數字" in p
     assert "不可模糊化" in p
     assert "2020 年" not in p, "範例讓模型把它當檢查項目，應該移除"
-
-
-def test_translation_prompt_forbids_embellishment():
-    """翻譯 prompt 必須明禁添加原文沒有的內容。"""
-    from youtube_summary.summarize import _build_translation_prompt
-
-    p = _build_translation_prompt("這段講大象。")
-    assert "不得添加原文沒有的內容" in p
-    assert "若原文只有一句，譯文也只有一句" in p
-
-
-def test_translation_prompt_preserves_short_input():
-    """短摘要在 prompt 裡原樣傳入（不被稀釋）。"""
-    from youtube_summary.summarize import _build_translation_prompt
-
-    zh = "這是一句短摘要。"
-    p = _build_translation_prompt(zh)
-    assert p.rstrip().endswith(zh)
 
 
 # ── 輸出衛生：缺席申報與譯註檢測 ───────────────────────────
@@ -384,7 +336,7 @@ def test_summarize_chapter_retries_on_absence_reporting():
         return responses[len(calls) - 1]
 
     out = summarize_chapter({"title": "T", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
-    assert out["zh"] == "這段講大象在展區前，長度很短。"
+    assert out["body"]["zh-TW"] == "這段講大象在展區前，長度很短。"
     assert len(calls) == 2
 
 
@@ -401,26 +353,6 @@ def test_summarize_chapter_raises_when_retry_also_violates():
         assert "缺席申報" in str(e)
     else:
         raise AssertionError("expected SummaryError")
-
-
-def test_summarize_chapter_strips_en_note():
-    """英文譯文尾巴的模型自我說明要清掉。"""
-    from youtube_summary.summarize import summarize_chapter
-
-    responses = [
-        _as_json("這段講長鼻子，很酷。"),
-        'Animals have long noses.\n\nNote: I kept it short.',
-    ]
-    calls = []
-
-    def fake_llm(prompt):
-        calls.append(prompt)
-        return responses[min(len(calls), 2) - 1]
-
-    out = summarize_chapter({"title": "T", "text": "x", "start": 0, "end": 1}, "en", fake_llm)
-    assert out["zh"] == "這段講長鼻子，很酷。"
-    assert out["en"] == "Animals have long noses."
-    assert "Note" not in out["en"]
 
 
 # ── 並行度：本地模型不是真並行，預設必須是 1 ──
@@ -516,23 +448,6 @@ def test_summarize_all_serial_makes_one_call_at_a_time():
 
 # ── prompt 標點必須全形 ─────────────────────────────
 
-def test_translation_prompt_uses_fullwidth_periods():
-    """翻譯 prompt 的指令句必須用全形句號，半形會被模型誤讀。"""
-    from youtube_summary.summarize import _build_translation_prompt
-
-    p = _build_translation_prompt("測試摘要內容")
-    assert "背景知識。" in p
-    assert "譯文也只有一句。" in p
-    assert "不要說明。" in p
-
-
-def test_translation_prompt_ends_with_zh_summary():
-    from youtube_summary.summarize import _build_translation_prompt
-
-    zh = "這是一句摘要。"
-    assert _build_translation_prompt(zh).rstrip().endswith(zh)
-
-
 # ── 譯文是錯誤訊息要攔下來 ─────────────────────────
 
 def test_is_error_like_detects_no_source_text():
@@ -550,36 +465,6 @@ def test_is_error_like_allows_real_translation():
 
     assert not _is_error_like("The speaker is standing in front of an elephant.")
     assert not _is_error_like("This video shows long noses and is quite cool.")
-
-
-def test_translate_en_retries_on_error_like():
-    """第一次回錯誤訊息，第二次回真譯文 —— 要採用第二次。"""
-    from youtube_summary.summarize import _translate_en
-
-    responses = [
-        "No Chinese source text was provided to translate.",
-        "The speaker is standing in front of an elephant.",
-    ]
-    calls = []
-
-    def fake_llm(prompt):
-        calls.append(prompt)
-        return responses[len(calls) - 1]
-
-    assert _translate_en("中文摘要", fake_llm) == "The speaker is standing in front of an elephant."
-    assert len(calls) == 2
-
-
-def test_translate_en_raises_when_error_persists():
-    import pytest
-    from youtube_summary.summarize import _translate_en
-    from youtube_summary.errors import SummaryError
-
-    def fake_llm(prompt):
-        return "No Chinese source text was provided to translate."
-
-    with pytest.raises(SummaryError, match="錯誤訊息"):
-        _translate_en("中文摘要", fake_llm)
 
 
 # ── 標題不進 prompt，評價句被清掉 ─────────────────
@@ -630,8 +515,8 @@ def test_summarize_chapter_omits_title_echo():
         return _as_json("這段話表示內容已結束。章節標題為「End」。整體語氣平靜。")
 
     out = summarize_chapter({"title": "End", "text": "x", "start": 0, "end": 1}, "zh-TW", fake_llm)
-    assert "章節標題為" not in out["zh"]
-    assert "整體語氣" not in out["zh"]
+    assert "章節標題為" not in out["body"]["zh-TW"]
+    assert "整體語氣" not in out["body"]["zh-TW"]
 
 
 
@@ -663,9 +548,8 @@ def test_translation_uses_short_timeout(monkeypatch):
           "text": "Inhalt", "text_timed": "[00:00:00] Inhalt", "source": "official"}
     summarize_all([dict(ch)], {"title": "T"}, "de")
 
-    assert len(captured) == 3, f"應為摘要/翻譯/總結三次，實際 {len(captured)}"
+    assert len(captured) == 2, f"應為摘要/總結兩次，實際 {len(captured)}"
     assert captured[0] == _CHAPTER_SUMMARY_TIMEOUT, "章節摘要應 600 秒"
-    assert captured[1] == 180, f"翻譯應 180 秒，實際 {captured[1]}"
-    assert captured[2] == _CHAPTER_SUMMARY_TIMEOUT, (
-        f"整體總結應 600 秒，實際 {captured[2]}"
+    assert captured[1] == _CHAPTER_SUMMARY_TIMEOUT, (
+        f"整體總結應 600 秒，實際 {captured[1]}"
     )

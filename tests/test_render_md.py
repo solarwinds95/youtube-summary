@@ -30,19 +30,20 @@ def _meta(**overrides):
 def _chapter(idx, lang="zh", **overrides):
     ch = {
         "index": idx - 1,
-        "title": f"第 {idx} 章",
+        "title": {"zh-TW": f"第 {idx} 章"},
+        "body": {"zh-TW": f"第 {idx} 章的中文摘要。"},
         "start": float((idx - 1) * 60),
         "end": float(idx * 60),
         "text": "逐字稿內容",
-        "zh": f"第 {idx} 章的中文摘要。",
-        "en": None,
         "lang": lang,
     }
     ch.update(overrides)
     return ch
 
 
-def _summary(chapters, provenance="manual", overall="這是整體一句話總結。"):
+def _summary(chapters, provenance="manual", overall=None):
+    if overall is None:
+        overall = {"zh-TW": "這是整體一句話總結。"}
     return {"chapters": chapters, "provenance": provenance, "overall": overall}
 
 
@@ -81,7 +82,7 @@ def test_escape_hash_at_line_start():
 
 
 def test_chapter_title_hash_unescaped():
-    ch = _chapter(1, title="開場 #1")
+    ch = _chapter(1, title={"zh-TW": "開場 #1"})
     md = _render_chapter(ch, 1)
     assert "\\#" not in md
     assert "### 01. 開場 #1　`00:00–01:00`" in md
@@ -91,14 +92,16 @@ def test_chapter_title_hash_unescaped():
 
 def test_time_range_same_format_when_crossing_hour(tmp_path):
     # start=150, end=3725 → 兩端都是 hh:mm:ss
-    ch = _chapter(1, title="測試", start=150.0, end=3725.0)
+    ch = _chapter(1, title={"zh-TW": "測試"}, body={"zh-TW": "摘要。"},
+                  start=150.0, end=3725.0)
     md = _render_chapter(ch, 1)
     assert "00:02:30–01:02:05" in md
 
 
 def test_time_range_same_format_when_short(tmp_path):
     # start=30, end=150 → 兩端都是 mm:ss
-    ch = _chapter(1, title="測試", start=30.0, end=150.0)
+    ch = _chapter(1, title={"zh-TW": "測試"}, body={"zh-TW": "摘要。"},
+                  start=30.0, end=150.0)
     md = _render_chapter(ch, 1)
     assert "00:30–02:30" in md
 
@@ -126,19 +129,27 @@ def test_fmt_time_under_hour():
 # ── chapters / header ─────────────────────────────────────
 
 def test_chinese_no_english_line():
+    """閘門已移除：中文章節若攜帶 en 譯文，會輸出英文段。"""
     md = _render_chapter(_chapter(1, lang="zh"), 1)
+    # 沒有 en 譯文時不輸出英文段
     assert "**English**" not in md
-    # 中文章節即便攜帶 en 欄位，也不輸出英文行
-    ch_zh_en = _chapter(2, lang="zh", en="English summary.")
-    md2 = _render_chapter(ch_zh_en, 2)
-    assert "**English**" not in md2
+
+    ch_zh_en = _chapter(2, lang="zh",
+                        title={"zh-TW": "第 2 章", "en": "Chapter 2"},
+                        body={"zh-TW": "第 2 章的中文摘要。", "en": "English summary."})
+    md2 = _render_chapter(ch_zh_en, 2, langs=["zh-TW", "en"])
+    assert "**English** — Chapter 2" in md2
     assert "00:00–01:00" in md
 
 
 def test_english_piece_has_english_line():
-    ch = _chapter(1, lang="en", en="English chapter summary.")
-    md = _render_chapter(ch, 1)
-    assert "**English** — English chapter summary." in md
+    """非中文章節輸出譯文段（新格式：標題一行 + 摘要另段）。"""
+    ch = _chapter(1, lang="en",
+                  title={"zh-TW": "第 1 章", "en": "Chapter One"},
+                  body={"zh-TW": "第 1 章的中文摘要。", "en": "English chapter summary."})
+    md = _render_chapter(ch, 1, langs=["zh-TW", "en"])
+    assert "**English** — Chapter One" in md
+    assert "English chapter summary." in md
 
 
 def test_header_contains_metadata_and_overall():
@@ -198,12 +209,10 @@ def test_no_image_links_in_md(tmp_path):
 
 
 def test_markdown_signature():
-    """md 的簽章只有 summary, meta, outdir, out_path。"""
+    """md 的簽章包含 langs 參數。"""
     import inspect
 
     from youtube_summary.render_md import render_markdown
 
     params = list(inspect.signature(render_markdown).parameters)
-    assert params == ["summary", "meta", "outdir", "out_path"], f"render_markdown 簽章錯誤：{params}"
-
-
+    assert "langs" in params, f"render_markdown 缺 langs 參數：{params}"

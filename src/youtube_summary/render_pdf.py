@@ -18,7 +18,8 @@ from weasyprint import HTML
 
 
 from .errors import PDFError
-from .render_common import fmt_range, fmt_time, slugify
+from .render_common import fmt_range, fmt_time, _pick, slugify
+from .langs import LANG_DISPLAY
 from .local_guard import _safe_write_path
 
 
@@ -54,7 +55,7 @@ def _image_src(path_or_url: str) -> str:
 
 # ── Seam 3：封面 ──────────────────────────────────────────
 
-def _render_cover(meta: Mapping, thumbnail, overall: str = "") -> str:
+def _render_cover(meta: Mapping, thumbnail, overall: str | dict = "") -> str:
     title = _escape(str(meta.get("title", "untitled") or "untitled"))
     channel = _escape(str(meta.get("channel", "") or ""))
     duration = meta.get("duration")
@@ -77,8 +78,13 @@ def _render_cover(meta: Mapping, thumbnail, overall: str = "") -> str:
     )
     # 一句話總結放在封面。MD 與 HTML 都有這段，PDF 缺了就不是同一份內容；
     # 讀者拿到 PDF 時看不到「這支影片講什麼」的結論。
-    if overall.strip():
-        parts.append(f'<p class="cover-overall">{_escape(overall.strip())}</p>')
+    if isinstance(overall, dict):
+        overall_str = _pick(overall, ["zh-TW"])
+    else:
+        overall_str = str(overall or "")
+
+    if overall_str.strip():
+        parts.append(f'<p class="cover-overall">{_escape(overall_str.strip())}</p>')
     parts.extend(
         [
             "</section>",
@@ -89,13 +95,19 @@ def _render_cover(meta: Mapping, thumbnail, overall: str = "") -> str:
 
 # ── Seam 4：目錄 ──────────────────────────────────────────
 
-def _render_toc(chapters: Sequence[Mapping]) -> str:
+def _render_toc(chapters: Sequence[Mapping],
+                main_lang: str | None = None) -> str:
+    if main_lang is None:
+        main_lang = "zh-TW"
     items = []
     for ch in chapters:
         num = _chapter_number(ch)
-        title = _escape(str(ch.get("title", "") or ""))
+        title_dict = ch.get("title") or {}
+        if isinstance(title_dict, str):
+            title_dict = {"zh-TW": title_dict}
+        title = _pick(title_dict, [main_lang, "zh-TW"])
         items.append(
-            f'  <a href="#ch-{num:02d}">{title}</a>'
+            f'  <a href="#ch-{num:02d}">{_escape(str(title or ""))}</a>'
         )
     return (
         '<section class="toc">\n'
@@ -107,36 +119,45 @@ def _render_toc(chapters: Sequence[Mapping]) -> str:
 
 # ── Seam 5：章節中英兩欄（或單欄）─────────────────────────
 
-def _render_chapter_pair(chapter: Mapping) -> str:
+def _render_chapter_pair(chapter: Mapping,
+                         langs: list[str] | None = None) -> str:
+    if langs is None:
+        langs = ["zh-TW"]
     num = _chapter_number(chapter)
-    title = _escape(str(chapter.get("title", "") or ""))
+    title_dict = chapter.get("title") or {}
+    if isinstance(title_dict, str):
+        title_dict = {"zh-TW": title_dict}
+    body_dict = chapter.get("body") or {}
+    if isinstance(body_dict, str):
+        body_dict = {"zh-TW": body_dict}
+
+    title_main = _pick(title_dict, [langs[0], "zh-TW"])
+    body_main = _pick(body_dict, [langs[0], "zh-TW"])
+
+    title = _escape(str(title_main or ""))
     start = float(chapter.get("start", 0) or 0)
     end = float(chapter.get("end", 0) or 0)
     timerange = fmt_range(start, end)
-    zh = str(chapter.get("zh", "") or "")
-    en = chapter.get("en")
 
-
-    if en is not None and str(en).strip():
-        cols = (
-            '<div class="row">'
-            f'<div class="zh">{_escape(zh)}</div>'
-            f'<div class="en">{_escape(str(en))}</div>'
-            "</div>"
-        )
-    else:
-        cols = f'<div class="zh">{_escape(zh)}</div>'
-
-    body: list[str] = [
+    body_parts: list[str] = [
         f'<section class="chapter" id="ch-{num:02d}">',
         f'  <h2>{title}</h2>',
         f'  <p class="timerange">{timerange}</p>',
-        f"  {cols}",
+        f'  <div class="zh">{_escape(body_main)}</div>',
     ]
-    # 每張圖後面接它自己的說明，與 HTML 一致。全部堆在圖之前時，
-    # 讀者得自己數第幾條對第幾張（第三章有 3 條說明卻只有 1 張圖時尤其明顯）。
-    body.append("</section>")
-    return "\n".join(body)
+
+    for lang in langs[1:]:
+        title_t = _pick(title_dict, [lang])
+        body_t = _pick(body_dict, [lang])
+        if title_t and body_t:
+            display = LANG_DISPLAY.get(lang, lang)
+            body_parts.append(f'  <div class="translation" lang="{lang}">')
+            body_parts.append(f'    <p class="tr-label">{display} — {_escape(title_t)}</p>')
+            body_parts.append(f'    <div>{_escape(body_t)}</div>')
+            body_parts.append("  </div>")
+
+    body_parts.append("</section>")
+    return "\n".join(body_parts)
 
 
 # ── Seam 5b：逐字稿附錄（獨立分頁，放正文之後）─────────────────
@@ -159,7 +180,7 @@ def _render_transcript_appendix(summary: Mapping) -> str:
             continue
         # 時間戳拆行（與 MD/HTML 一致）
         body = re.sub(r"(?<!^)(\[\d{2}:\d{2}:\d{2}\])", r"\n\1", body, flags=re.M)
-        title = _escape(str(ch.get("title", "") or ""))
+        title = _escape(_pick(ch.get("title"), ["zh-TW"]))
         timerange = fmt_range(
             float(ch.get("start", 0) or 0),
             float(ch.get("end", 0) or 0),
@@ -216,10 +237,10 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
          padding: 3mm 0; border-bottom: 1px solid #eee; }
 .toc a::after { content: leader(".") target-counter(attr(href), page); }
 .timerange { font-size: 8.5pt; color: #666; margin: 2mm 0 4mm 0; }
-.zh, .en { font-size: 10pt; text-align: justify; }
-.row { display: table; width: 100%; margin-bottom: 7px; }
-.row .zh, .row .en { display: table-cell; width: 50%; vertical-align: top; }
-.en { border-left: 1px solid #ccc; padding-left: 8px; color: #333; }
+.zh { font-size: 10pt; text-align: justify; }
+.translation { margin-top: 8px; padding-top: 6px; border-top: 1px solid #ccc; }
+.tr-label { font-size: 9pt; color: #555; margin: 0 0 3px 0; font-style: italic; }
+.zh, .translation div { font-size: 10pt; text-align: justify; hyphens: auto; }
 
 .transcript-appendix { page-break-before: always; }
 .transcript-appendix h1 { font-size: 20pt; margin-bottom: 12mm; }
@@ -232,7 +253,11 @@ h1, h2 { margin: 0 0 6mm 0; font-weight: bold; }
 """
 
 
-def _build_html(summary: Mapping, meta: Mapping) -> str:
+def _build_html(summary: Mapping, meta: Mapping,
+                langs: list[str] | None = None) -> str:
+    if langs is None:
+        langs = ["zh-TW"]
+
     chapters = list(summary.get("chapters", []) or [])
     chapter_count = len(chapters)
 
@@ -249,14 +274,17 @@ def _build_html(summary: Mapping, meta: Mapping) -> str:
         f"<style>{_CSS}</style>",
         "</head><body>",
     ]
-    parts.append(_render_cover(cover_meta, None,
-                               overall=str(summary.get("overall", "") or "")))
+    # overall 現在是 dict（工單 04）。封面只放主語言，用 _pick 取。
+    # str(dict) 會輸出 "{'zh-TW': '...'}" 的殘骸，pdftotext 讀得到但人看不下去。
+    _overall_raw = summary.get("overall") or {}
+    _overall_main = _pick(_overall_raw, [langs[0], "zh-TW"])
+    parts.append(_render_cover(cover_meta, None, overall=_overall_main))
     # 目錄頁。移除抽幀時這一行被誤刪，test_toc_has_page_numbers 抓到
     # （PDF 只剩封面→章節，pdftotext 第 2 頁找不到任何「章節N + 頁碼」）。
-    parts.append(_render_toc(chapters))
+    parts.append(_render_toc(chapters, langs[0]))
     for i, ch in enumerate(chapters):
         ch2 = dict(ch)
-        parts.append(_render_chapter_pair(ch2))
+        parts.append(_render_chapter_pair(ch2, langs))
     transcript_html = _render_transcript_appendix(summary)
     if transcript_html:
         parts.append(transcript_html)
@@ -267,10 +295,13 @@ def _build_html(summary: Mapping, meta: Mapping) -> str:
 # ── Seam 1：render_pdf ────────────────────────────────────
 
 def render_pdf(summary: Mapping, meta: Mapping,
-               outdir: str | Path | None = None) -> Path:
+               outdir: str | Path | None = None,
+               langs: list[str] | None = None) -> Path:
     """產出 PDF 並回傳絕對路徑。"""
     if not meta.get("id"):
         raise PDFError("meta 缺少必要欄位：id")
+    if langs is None:
+        langs = ["zh-TW"]
     chapters = list(summary.get("chapters", []) or [])
     if not chapters:
         raise PDFError("chapters 不可為空，拒絕產出空白 PDF")
@@ -285,7 +316,7 @@ def render_pdf(summary: Mapping, meta: Mapping,
     # _safe_write_path 負責，它回傳未解析的候選路徑。
     out_path = _safe_write_path(out_dir / f"{slug}.pdf", root=out_dir).absolute()
 
-    html_str = _build_html(summary, meta)
+    html_str = _build_html(summary, meta, langs)
     # WeasyPrint 自己開檔，拿不到 fd；先寫 mkdtemp 暫存檔，再 os.replace。
     # os.replace 對 symlink 的語意是「替換連結本身」，不是寫穿。
     tmp_dir = Path(tempfile.mkdtemp(prefix="pdf-", dir=out_dir))

@@ -15,7 +15,7 @@ from youtube_summary.render_html import (
 )
 
 
-# ── Seam 1: _escape_html ────────────────────────────────
+# ── Seam 1: _escape_html ────────────────────
 
 def test_escape_html_lt():
     assert _escape_html("<script>") == "&lt;script&gt;"
@@ -39,7 +39,7 @@ def test_escape_html_all_five():
     )
 
 
-# ── Seam 2: _fmt_iso_duration ───────────────────────────
+# ── Seam 2: _fmt_iso_duration ───────────────
 
 def test_fmt_iso_duration_seconds_only():
     assert _fmt_iso_duration(63) == "PT1M3S"
@@ -57,12 +57,12 @@ def test_fmt_iso_duration_exact_minute():
     assert _fmt_iso_duration(120) == "PT2M0S"
 
 
-# ── Seam 3: _build_head ────────────────────────────────
+# ── Seam 3: _build_head ───────────────────
 
 def test_build_head_has_charset():
     head = _build_head(
         {"id": "v1", "title": "標題"},
-        {"overall": "總結。", "chapters": []},
+        {"overall": {"zh-TW": "總結。"}, "chapters": []},
     )
     assert 'charset="utf-8"' in head
 
@@ -70,7 +70,7 @@ def test_build_head_has_charset():
 def test_build_head_has_viewport():
     head = _build_head(
         {"id": "v1", "title": "標題"},
-        {"overall": "總結。", "chapters": []},
+        {"overall": {"zh-TW": "總結。"}, "chapters": []},
     )
     assert 'name="viewport" content=' in head
     # viewport 內容不可為空（M1 檢查點）
@@ -86,7 +86,7 @@ def test_build_head_title_escaped():
 
 def test_build_head_description():
     meta = {"id": "v1", "title": "標題"}
-    summary = {"overall": "這是總結。", "chapters": []}
+    summary = {"overall": {"zh-TW": "這是總結。"}, "chapters": []}
     head = _build_head(meta, summary)
     assert 'name="description"' in head
     assert "content=\"這是總結。\"" in head
@@ -94,7 +94,7 @@ def test_build_head_description():
 
 def test_build_head_og_tags():
     meta = {"id": "v1", "title": "標題"}
-    summary = {"overall": "這是總結。", "chapters": []}
+    summary = {"overall": {"zh-TW": "這是總結。"}, "chapters": []}
     head = _build_head(meta, summary)
     assert 'property="og:title"' in head
     assert 'property="og:description"' in head
@@ -104,17 +104,18 @@ def test_build_head_lang_not_included():
     # _build_head only builds <head> content, lang is on <html>
     head = _build_head(
         {"id": "v1", "title": "標題"},
-        {"overall": "總結。", "chapters": []},
+        {"overall": {"zh-TW": "總結。"}, "chapters": []},
     )
     assert "<html" not in head
 
 
-# ── Seam 4: _build_chapter_section ────────────────────
+# ── Seam 4: _build_chapter_section ────────
 
 def test_build_chapter_section_has_h2():
     chapter = {
-        "index": 0, "title": "第一章", "start": 0.0, "end": 83.0,
-        "text": "...", "zh": "第一章摘要。", "en": None, "lang": "zh",
+        "index": 0, "title": {"zh-TW": "第一章"}, "body": {"zh-TW": "第一章摘要。"},
+        "start": 0.0, "end": 83.0,
+        "text": "...", "lang": "zh",
     }
     section = _build_chapter_section(chapter, 1)
     assert '<section id="ch-01">' in section
@@ -123,8 +124,9 @@ def test_build_chapter_section_has_h2():
 
 def test_build_chapter_section_has_time_element():
     chapter = {
-        "index": 0, "title": "第一章", "start": 83.0, "end": 200.0,
-        "text": "...", "zh": "第一章摘要。", "en": None, "lang": "zh",
+        "index": 0, "title": {"zh-TW": "第一章"}, "body": {"zh-TW": "第一章摘要。"},
+        "start": 83.0, "end": 200.0,
+        "text": "...", "lang": "zh",
     }
     section = _build_chapter_section(chapter, 1)
     assert '<time datetime="PT1M23S">' in section
@@ -133,58 +135,62 @@ def test_build_chapter_section_has_time_element():
 
 
 def test_build_chapter_section_no_en_for_chinese():
+    """閘門已移除：中文章節若無譯文，不輸出 translation div。"""
     chapter = {
-        "index": 0, "title": "第一章", "start": 0.0, "end": 83.0,
-        "text": "...", "zh": "第一章摘要。", "en": None, "lang": "zh",
+        "index": 0, "title": {"zh-TW": "第一章"}, "body": {"zh-TW": "第一章摘要。"},
+        "start": 0.0, "end": 83.0,
+        "text": "...", "lang": "zh",
     }
     section = _build_chapter_section(chapter, 1)
-    assert '<p class="en">' not in section
+    assert '<div class="translation"' not in section
 
 
 def test_build_chapter_section_has_en_for_non_chinese():
     chapter = {
-        "index": 0, "title": "Chapter One", "start": 0.0, "end": 83.0,
-        "text": "...", "zh": "第一章摘要。", "en": "Chapter one summary.", "lang": "en",
+        "index": 0, "title": {"zh-TW": "第一章", "en": "Chapter One"},
+        "body": {"zh-TW": "第一章摘要。", "en": "Chapter one summary."},
+        "start": 0.0, "end": 83.0,
+        "text": "...", "lang": "en",
     }
-    section = _build_chapter_section(chapter, 1)
-    assert '<p class="en">' in section
+    section = _build_chapter_section(chapter, 1, langs=["zh-TW", "en"])
+    assert '<div class="translation" lang="en">' in section
 
 
-# ── Seam 5: _build_toc ────────────────────────────────
+# ── Seam 5: _build_toc ────────────────────
 
 def test_build_toc_item_count_matches_chapters():
     chapters = [
-        {"index": 0, "title": "第一章", "start": 0.0, "end": 60.0,
-         "text": "...", "zh": "摘要1。", "en": None, "lang": "zh"},
-        {"index": 1, "title": "第二章", "start": 60.0, "end": 120.0,
-         "text": "...", "zh": "摘要2。", "en": None, "lang": "zh"},
+        {"index": 0, "title": {"zh-TW": "第一章"}, "start": 0.0, "end": 60.0,
+         "text": "...", "lang": "zh"},
+        {"index": 1, "title": {"zh-TW": "第二章"}, "start": 60.0, "end": 120.0,
+         "text": "...", "lang": "zh"},
     ]
-    toc = _build_toc(chapters)
+    toc = _build_toc(chapters, main_lang="zh-TW")
     assert toc.count('href="#ch-') == 2
 
 
 def test_build_toc_has_correct_hrefs():
     chapters = [
-        {"index": 0, "title": "第一章", "start": 0.0, "end": 60.0,
-         "text": "...", "zh": "摘要1。", "en": None, "lang": "zh"},
-        {"index": 1, "title": "第二章", "start": 60.0, "end": 120.0,
-         "text": "...", "zh": "摘要2。", "en": None, "lang": "zh"},
+        {"index": 0, "title": {"zh-TW": "第一章"}, "start": 0.0, "end": 60.0,
+         "text": "...", "lang": "zh"},
+        {"index": 1, "title": {"zh-TW": "第二章"}, "start": 60.0, "end": 120.0,
+         "text": "...", "lang": "zh"},
     ]
-    toc = _build_toc(chapters)
+    toc = _build_toc(chapters, main_lang="zh-TW")
     assert 'href="#ch-01"' in toc
     assert 'href="#ch-02"' in toc
 
 
 def test_build_toc_no_target_counter():
     chapters = [
-        {"index": 0, "title": "第一章", "start": 0.0, "end": 60.0,
-         "text": "...", "zh": "摘要1。", "en": None, "lang": "zh"},
+        {"index": 0, "title": {"zh-TW": "第一章"}, "start": 0.0, "end": 60.0,
+         "text": "...", "lang": "zh"},
     ]
-    toc = _build_toc(chapters)
+    toc = _build_toc(chapters, main_lang="zh-TW")
     assert "target-counter" not in toc
 
 
-# ── Seam 6: _build_css ────────────────────────────────
+# ── Seam 6: _build_css ────────────────────
 
 def test_build_css_has_768_breakpoint():
     css = _build_css()
@@ -216,7 +222,7 @@ def test_build_css_no_script():
     assert "<script" not in css
 
 
-# ── Seam 7: render_html ───────────────────────────────
+# ── Seam 7: render_html ───────────────
 
 def _meta_full(**overrides):
     base = {
@@ -233,11 +239,15 @@ def _meta_full(**overrides):
 def _summary_full(chapters=None, overall="這是一句話總結。"):
     if chapters is None:
         chapters = [
-            {"index": 0, "title": "第一章", "start": 0.0, "end": 83.0,
-             "text": "x", "zh": "第一章摘要。", "en": None, "lang": "zh-Hant"},
-            {"index": 1, "title": "第二章", "start": 83.0, "end": 200.0,
-             "text": "y", "zh": "第二章摘要。", "en": None, "lang": "zh-Hant"},
+            {"index": 0, "title": {"zh-TW": "第一章"}, "body": {"zh-TW": "第一章摘要。"},
+             "start": 0.0, "end": 83.0,
+             "text": "x", "lang": "zh-Hant"},
+            {"index": 1, "title": {"zh-TW": "第二章"}, "body": {"zh-TW": "第二章摘要。"},
+             "start": 83.0, "end": 200.0,
+             "text": "y", "lang": "zh-Hant"},
         ]
+    if isinstance(overall, str):
+        overall = {"zh-TW": overall}
     return {"chapters": chapters, "provenance": "auto", "overall": overall}
 
 
@@ -291,7 +301,7 @@ def test_render_html_no_script(tmp_path):
 
 def test_render_html_empty_chapters_raises(tmp_path):
     meta = _meta_full()
-    summary = {"chapters": [], "provenance": "auto", "overall": "總結。"}
+    summary = {"chapters": [], "provenance": "auto", "overall": {"zh-TW": "總結。"}}
     with pytest.raises(RenderError):
         render_html(summary, meta, outdir=tmp_path)
 
@@ -378,4 +388,3 @@ def test_desktop_two_column_order(tmp_path):
     assert ("order" in css or "flex-direction" in desktop_block), (
         f"兩欄順序沒有明確控制：{desktop_block!r}"
     )
-

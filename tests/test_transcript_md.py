@@ -25,11 +25,12 @@ def _meta(**overrides):
 def _chapter(idx, **overrides):
     ch = {
         "index": idx - 1,
-        "title": f"第 {idx} 章",
+        "title": {"zh-TW": f"第 {idx} 章"},
         "start": float((idx - 1) * 60),
         "end": float(idx * 60),
         "text": "純文字逐字稿",
         "text_timed": "[00:00:00] 純文字逐字稿\n[00:01:00] 第二句",
+        "body": {"zh-TW": f"第 {idx} 章的中文摘要。"},
         "zh": f"第 {idx} 章的中文摘要。",
         "en": None,
         "lang": "zh",

@@ -14,9 +14,10 @@ def _render(tmp_path):
     meta = {"id": "v1", "title": "T", "duration": 10.0, "lang": "zh-Hant",
             "channel": "頻道名"}
     summary = {
-        "overall": "總結。",
+        "overall": {"zh-TW": "總結。"},
         "chapters": [
-            {"index": 0, "title": "第一章", "start": 0.0, "end": 10.0,
+            {"index": 0, "title": {"zh-TW": "第一章"}, "body": {"zh-TW": "摘要。"},
+             "start": 0.0, "end": 10.0,
              "zh": "摘要。", "en": None},
         ],
     }
@@ -37,7 +38,7 @@ def test_body_has_exactly_two_children(tmp_path):
 
     tags = body_top_level_tags(html)
     # 2026-12-05 起順序是 nav → main：桌面上靠 order 排成「目錄在左」，
-    # 窄螢幕沒有 flex，DOM 順序就是視覺順序，nav 必須在前才不會被擠到
+    # 窄螢幕沒有 flex，DOM 順序就是視覺順序，nav 必須在前才不會被擋到
     # 整份逐字稿之後。
     assert tags == ["nav", "main"], f"body 的直接子元素應為 nav + main，實際 {tags}"
 

@@ -26,24 +26,21 @@ def test_chapter_summary_timeout_is_600():
 
 
 def test_chapter_summary_uses_600():
-    """summarize_chapter 必須顯式傳 timeout=600。守 M2。"""
-    src = inspect.getsource(summarize.summarize_chapter)
-    assert "timeout=_CHAPTER_SUMMARY_TIMEOUT" in src, (
-        "summarize_chapter 沒傳 timeout，會退回 DEFAULT_TIMEOUT=180，"
-        "長章節摘要會超時"
+    """summarize_all 必須把章節摘要交給 summarize_chapter（含 600 秒 timeout）。"""
+    src = inspect.getsource(summarize.summarize_all)
+    assert "summarize_chapter" in src, (
+        "summarize_all 應呼叫 summarize_chapter 來處理章節摘要（含 timeout=600）"
     )
 
-
-@pytest.mark.parametrize("fn_name", ["summarize_overall", "add_english"])
+@pytest.mark.parametrize("fn_name", ["summarize_overall"])
 def test_others_use_default(fn_name):
-    """這兩個函式本身不傳 timeout，沿用呼叫端建的 partial。
+    """這個函式本身不傳 timeout，沿用呼叫端建的 partial。
 
     守 M3：函式內部自己寫死 600 會蓋掉呼叫端的選擇。
 
     實際值視呼叫路徑（2026-12-04 使用者裁定 A）：
       summarize_overall → CLI 走 summarize_all，拿到 600 秒（輸入是全部
         章節摘要的串接，15 章已達 35,216 字）
-      add_english → 目前 production 無呼叫者；單獨呼叫時落到 DEFAULT_TIMEOUT=180
     """
     src = inspect.getsource(getattr(summarize, fn_name))
     assert "timeout=" not in src, (

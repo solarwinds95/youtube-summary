@@ -23,8 +23,9 @@ def _meta():
 
 def _summary(overall: str):
     return {
-        "overall": overall,
-        "chapters": [{"index": 0, "title": "第一章", "start": 0.0, "end": 600.0,
+        "overall": {"zh-TW": overall},
+        "chapters": [{"index": 0, "title": {"zh-TW": "第一章"}, "body": {"zh-TW": "章節摘要內容。"},
+                      "start": 0.0, "end": 600.0,
                       "zh": "章節摘要內容。", "en": None}],
     }
 

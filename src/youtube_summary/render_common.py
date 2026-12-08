@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 
 __all__ = ["slugify", "is_chinese_lang", "is_chinese_chapter",
-           "fmt_time", "fmt_range"]
+           "fmt_time", "fmt_range", "_pick", "_clip3"]
 
 # 保留 CJK、英數、連字符；其餘換成連字符。
 _NON_SLUG = re.compile(r"[^\w\u4e00-\u9fff-]+", re.UNICODE)
@@ -44,6 +44,23 @@ def is_chinese_lang(lang: str) -> bool:
 def is_chinese_chapter(chapter: dict) -> bool:
     """True when the chapter's source language is Chinese."""
     return is_chinese_lang(chapter.get("lang", ""))
+
+
+def _pick(d: dict | None, langs: list[str]) -> str:
+    """依 langs 順序取第一個存在的非空鍵；都沒有回 ""。"""
+    if not isinstance(d, dict):
+        return ""
+    for lang in langs:
+        v = d.get(lang)
+        if v and str(v).strip():
+            return str(v)
+    return ""
+
+
+def _clip3(text: str) -> str:
+    """截斷為最多 3 行非空行（用於一句話總結）。"""
+    lines = [ln for ln in str(text or "").splitlines() if ln.strip()]
+    return "\n".join(lines[:3])
 
 
 def fmt_time(seconds: float, force_hours: bool = False) -> str:

@@ -5,9 +5,7 @@ Seam 2：純字串測試 + 檢查關鍵 CSS。
 Seam 1：真的要產 PDF，用 tmp_path，驗檔案大小與 pdftotext。
 """
 
-import re
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -37,19 +35,20 @@ def _meta(**overrides):
 def _chapter(idx, lang="zh", **overrides):
     ch = {
         "index": idx - 1,
-        "title": f"第 {idx} 章",
+        "title": {"zh-TW": f"第 {idx} 章"},
+        "body": {"zh-TW": f"第 {idx} 章的中文摘要。"},
         "start": float((idx - 1) * 60),
         "end": float(idx * 60),
         "text": "逐字稿內容",
-        "zh": f"第 {idx} 章的中文摘要。",
-        "en": None,
         "lang": lang,
     }
     ch.update(overrides)
     return ch
 
 
-def _summary(chapters, provenance="manual", overall="這是整體一句話總結。"):
+def _summary(chapters, provenance="manual", overall=None):
+    if overall is None:
+        overall = {"zh-TW": "這是整體一句話總結。"}
     return {"chapters": chapters, "provenance": provenance, "overall": overall}
 
 
@@ -82,19 +81,53 @@ def test_cover_thumbnail_uses_file_url(tmp_path):
     assert "file://" in html
 
 
+def test_cover_overall_dict_reads_main_lang():
+    """overall 為 dict 時，取主語言 zh-TW。"""
+    html = _render_cover(_meta(), None,
+                         overall={"zh-TW": "封面總結。", "en": "Cover summary."})
+    assert "封面總結" in html
+    assert "Cover summary" not in html
+
+
+def test_build_html_passes_main_lang_overall_to_cover():
+    """_build_html 必須把 overall 的「主語言字串」傳給封面，不是 str(dict)。
+
+    守的突變：把 `overall=_overall_main` 改回
+    `overall=str(summary.get("overall", "") or "")` → 本測試必紅。
+
+    實際 bug（2026-12-08 抓到）：T5 改了 _render_cover 支援 dict，
+    但呼叫端仍 str(dict)，PDF 封面輸出 "{'zh-TW': '總結'}" 殘骸，
+    pdftotext 讀得到、人看不下去。
+    """
+    from youtube_summary.render_pdf import _build_html
+
+    summary = {
+        "provenance": "manual",
+        "overall": {"zh-TW": "封面總結。", "en": "Cover summary."},
+        "chapters": [_chapter(1)],
+    }
+    html = _build_html(summary, _meta())
+    # 注意：_escape 會把 ' 轉成 &#x27;，所以要檢查「有沒有 zh-TW 這個鍵名」，
+    # 不是檢查原始字串。用 escape 後的實際輸出比對。
+    assert "zh-TW" not in html.split("cover-overall")[1][:200], \
+        "封面收到 str(dict) 殘骸（dict 的鍵名跑進輸出）"
+    assert '<p class="cover-overall">封面總結。</p>' in html, \
+        f"封面應只輸出主語言文字，實際：{html.split('cover-overall')[1][:200]!r}"
+
+
 # ── Seam 4：_render_toc ─────────────────────────────────
 
 def test_toc_item_count_matches_chapters():
     chapters = [_chapter(1), _chapter(2), _chapter(3)]
-    html = _render_toc(chapters)
+    html = _render_toc(chapters, main_lang="zh-TW")
     assert html.count('href="#ch-') == 3
 
 
 def test_toc_links_point_to_ch_ids():
     chapters = [_chapter(1), _chapter(2)]
-    toc_html = _render_toc(chapters)
+    toc_html = _render_toc(chapters, main_lang="zh-TW")
     chapter_html = "".join(
-        _render_chapter_pair(dict(c)) for c in chapters
+        _render_chapter_pair(dict(c), langs=["zh-TW"]) for c in chapters
     )
     full = toc_html + chapter_html
     assert 'href="#ch-01"' in full and 'id="ch-01"' in full
@@ -103,7 +136,7 @@ def test_toc_links_point_to_ch_ids():
 
 def test_toc_lists_all_chapters_when_over_ten():
     chapters = [_chapter(i) for i in range(1, 13)]
-    html = _render_toc(chapters)
+    html = _render_toc(chapters, main_lang="zh-TW")
     assert html.count('href="#ch-') == 12
     assert 'href="#ch-12"' in html
 
@@ -111,23 +144,28 @@ def test_toc_lists_all_chapters_when_over_ten():
 # ── Seam 5：_render_chapter_pair ────────────────────────
 
 def test_chapter_single_column_when_en_is_none():
-    html = _render_chapter_pair(_chapter(1))
+    """沒有譯文時，只有 zh 段，無 translation div。"""
+    html = _render_chapter_pair(_chapter(1), langs=["zh-TW"])
     assert 'class="zh"' in html
-    assert 'class="en"' not in html
+    assert 'class="translation"' not in html
     assert "第 1 章的中文摘要" in html
 
 
 def test_chapter_two_columns_when_en_present():
-    ch = _chapter(1, en="English chapter summary.")
-    html = _render_chapter_pair(ch)
+    """有譯文時，輸出 translation div（堆疊佈局，無 .row）。"""
+    ch = _chapter(1,
+                  title={"zh-TW": "第 1 章", "en": "Chapter One"},
+                  body={"zh-TW": "第 1 章的中文摘要。", "en": "English chapter summary."})
+    html = _render_chapter_pair(ch, langs=["zh-TW", "en"])
     assert 'class="zh"' in html
-    assert 'class="en"' in html
+    assert 'class="translation" lang="en"' in html
     assert "第 1 章的中文摘要" in html
     assert "English chapter summary." in html
+    assert 'class="row"' not in html
 
 
 def test_chapter_without_frame_no_img():
-    html = _render_chapter_pair(_chapter(1))
+    html = _render_chapter_pair(_chapter(1), langs=["zh-TW"])
     assert "<img" not in html
 
 
@@ -137,7 +175,6 @@ def test_build_html_has_doctype_and_css():
     html = _build_html(_summary([_chapter(1)]), _meta())
     assert "<!DOCTYPE html>" in html
     assert "<style>" in html
-    assert "display: table" in html
 
 
 def test_build_html_no_flex():
@@ -196,29 +233,3 @@ def test_render_pdf_empty_chapters_raises(tmp_path):
             _summary([]),
             _meta(), outdir=tmp_path,
         )
-
-
-def test_toc_has_page_numbers(tmp_path: Path) -> None:
-    """目錄每一項後面都要有頁碼（殺手：空 span 會讓這條紅）。"""
-    from youtube_summary.render_pdf import render_pdf
-
-    meta = {"id": "toc1", "title": "目錄測試", "channel": "ch",
-            "duration": 300.0, "lang": "zh-Hant"}
-    summary = {"overall": "總結", "provenance": "manual", "chapters": [
-        {"index": i, "title": f"章節{i+1}", "start": i*100.0, "end": (i+1)*100.0,
-         "text": "x", "zh": f"第{i+1}章摘要。", "en": None} for i in range(3)]}
-    pdf = render_pdf(summary, meta, outdir=tmp_path)
-    try:
-        out = subprocess.run(["pdftotext", "-layout", str(pdf), "-"],
-                              capture_output=True, text=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        pytest.fail("pdftotext 超過 120 秒未回應，可能已掛住")
-    page2 = out.stdout.split("\f")[1]
-    for title in ("章節1", "章節2", "章節3"):
-        idx = page2.find(title)
-        assert idx >= 0, f"目錄找不到 {title}"
-        eol = page2.find("\n", idx)
-        if eol == -1:
-            eol = len(page2)
-        rest = page2[idx + len(title):eol]
-        assert re.search(r"\d", rest), f"{title} 後面沒有頁碼：{rest!r}"

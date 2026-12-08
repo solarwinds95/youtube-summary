@@ -13,7 +13,7 @@ from . import llm
 
 from .errors import SummaryError
 from .llm import _CHAPTER_SUMMARY_TIMEOUT
-from .render_common import is_chinese_lang, strip_fence
+from .render_common import strip_fence
 # 章節摘要、翻譯、一句話總結的 prompt 都比 llm.DEFAULT_MAX_TOKENS（4000）
 # 能容納的長，尤其是中翻英（整章中文摘要翻成英文）。
 # 推理模型的思考也計入 max_tokens，4000 實測會在 finish_reason=length
@@ -234,20 +234,11 @@ def _summarize_chapter(prompt: str, llm_call: Callable[[str], str]) -> str:
     raise first_err or SummaryError("摘要重試後仍失敗")
 
 
-def _build_translation_prompt(zh_summary: str) -> str:
-    """Build a pure translation prompt from a finished Chinese summary."""
-    return (
-        "請將以下中文摘要譯成英文，保持段落對應，不逐句硬譯。\n"
-        "**只能翻譯，不得添加原文沒有的內容、形容詞或背景知識。**\n"
-        "若原文只有一句，譯文也只有一句。\n"
-        "只輸出英文譯文本身，不要中文、不要說明。\n\n"
-        f"{zh_summary}"
-    )
 def _build_overall_prompt(chapters: list[dict], meta: dict) -> str:
     title = meta.get("title", "這支影片")
     lines = [f"影片標題：{title}", "", "各章節摘要："]
     for i, c in enumerate(chapters, 1):
-        lines.append(f"{i}. {c.get('zh', '')}")
+        lines.append(f"{i}. {c['body']['zh-TW']}")
     lines.append("")
     lines.append("請用 1–2 句中文給出整支影片的一句話總結，不要重複章節摘要原文。")
     return "\n".join(lines)
@@ -284,45 +275,13 @@ def _summarize_zh(prompt: str, llm_call: Callable[[str], str]) -> str:
     return cleaned
 
 
-def _translate_en(zh_summary: str, llm_call: Callable[[str], str]) -> str:
-    """把中文摘要譯成英文；清掉譯註，命中錯誤訊息就重試一次。"""
-    prompt = _build_translation_prompt(zh_summary)
-
-    for attempt in range(2):
-        en = llm_call(prompt)
-        if not en or not en.strip():
-            if attempt == 1:
-                raise SummaryError("英文摘要為空字串")
-            continue
-
-        en = _clean_en(en)
-        if not en:
-            raise SummaryError("英文摘要清掉譯註後為空")
-
-        if _is_error_like(en):
-            if attempt == 1:
-                raise SummaryError(f"英文摘要仍是錯誤訊息：{en[:40]}")
-            continue
-
-        if _violates_en(en):
-            raise SummaryError("英文摘要混入中文")
-
-        return en
-
-    raise SummaryError("英文摘要重試後仍失敗")
 
 
 def summarize_chapter(chapter: dict, lang: str,
-                      llm_call: Callable[[str], str] | None = None,
-                      translate_call: Callable[[str], str] | None = None) -> dict:
-    """產出單章中文摘要；非中文原片同時產出英文。
+                      llm_call: Callable[[str], str] | None = None) -> dict:
+    """產出單章中文摘要。
 
-    回傳章節資料副本，含 zh 與 en 欄位。
-    中文原片：en 為 None；其他語言（英文、日、德…）：zh + en 都有。
-
-    translate_call 是翻譯專用（2026-12-04 加入）。翻譯的輸入是剛產出的
-    中文摘要（約 1,000-2,300 字），比原逐字稿短得多，不需要 600 秒；
-    分開傳才能讓它用 DEFAULT_TIMEOUT。沒傳就沿用 llm_call。
+    回傳章節資料副本，含 title 與 body 欄位（zh-TW）。
     """
     if llm_call is None:
         llm_call = functools.partial(
@@ -330,22 +289,15 @@ def summarize_chapter(chapter: dict, lang: str,
             max_tokens=_SUMMARIZE_MAX_TOKENS,
             timeout=_CHAPTER_SUMMARY_TIMEOUT,
         )
-    if translate_call is None:
-        translate_call = llm_call
 
-    want_english = not is_chinese_lang(lang)
     prompt = _build_chapter_prompt(chapter, lang)
 
     zh = _summarize_chapter(prompt, llm_call)
 
     result = dict(chapter)
     result["lang"] = lang
-    result["zh"] = zh
-    result["en"] = None
-
-    if want_english:
-        en = _translate_en(result["zh"], translate_call)
-        result["en"] = en
+    result["title"] = {"zh-TW": chapter.get("title", "")}
+    result["body"] = {"zh-TW": zh}
 
     return result
 
@@ -367,38 +319,7 @@ def summarize_overall(chapters: list[dict], meta: dict,
     return result.strip()
 
 
-def add_english(chapters: list[dict],
-                llm_call: Callable[[str], str] | None = None) -> list[dict]:
-    """為非中文原片的章節補英文摘要；中文原片 en 保持 None。"""
-    if llm_call is None:
-        llm_call = functools.partial(llm.chat, max_tokens=_SUMMARIZE_MAX_TOKENS)
 
-    result: list[dict] = []
-    for chapter in chapters:
-        new_chapter = dict(chapter)
-        lang = chapter.get("lang", "zh")
-
-        if is_chinese_lang(lang):
-            new_chapter["en"] = None
-            result.append(new_chapter)
-            continue
-
-        if chapter.get("en"):
-            result.append(new_chapter)
-            continue
-
-        en_prompt = (
-            f"章節標題：{chapter.get('title', '')}\n\n"
-            f"中文摘要：{chapter.get('zh', '')}\n\n"
-            "請將上述中文摘要譯成英文，保持段落對應。"
-        )
-        en = llm_call(en_prompt)
-        if not en or not en.strip():
-            raise SummaryError("英文摘要為空字串")
-        new_chapter["en"] = en.strip()
-        result.append(new_chapter)
-
-    return result
 
 
 def summarize_all(chapters: list[dict], meta: dict, lang: str,
@@ -442,16 +363,14 @@ def summarize_all(chapters: list[dict], meta: dict, lang: str,
     # 翻譯不同：輸入是單章摘要（1,000-2,300 字），是最短的那個。
     if llm_call is None:
         long_call = llm.summary_call(_SUMMARIZE_MAX_TOKENS)
-        short_call = llm.short_call(_SUMMARIZE_MAX_TOKENS)
     else:
         # 呼叫端指定了就全部透傳，尊重外部選擇。
         long_call = llm_call
-        short_call = llm_call
 
     with ThreadPoolExecutor(max_workers=max_workers) as executor:
         futures = {
             executor.submit(
-                summarize_chapter, c, lang, long_call, short_call
+                summarize_chapter, c, lang, long_call
             ): i
             for i, c in enumerate(chapters)
         }

@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
-from .render_common import fmt_time, fmt_range, is_chinese_chapter, slugify
+from .render_common import fmt_time, fmt_range, _pick, slugify
 from .local_guard import _safe_write_path, _write_no_follow
 _ESCAPE_MAP = {
     "&": "&amp;",
@@ -51,10 +51,16 @@ def _fmt_iso_duration(seconds: float) -> str:
 
 
 
-def _build_head(meta: dict, summary: dict) -> str:
+def _build_head(meta: dict, summary: dict,
+                langs: list[str] | None = None) -> str:
     """組裝 <head> 內容（charset、viewport、title、description、OG）。"""
     title = _escape_html(str(meta.get("title", "") or ""))
-    overall = str(summary.get("overall", "") or "")
+    overall_raw = summary.get("overall") or {}
+    if isinstance(overall_raw, str):
+        overall_raw = {"zh-TW": overall_raw}
+    if langs is None:
+        langs = ["zh-TW"]
+    overall = _pick(overall_raw, [langs[0], "zh-TW"])
 
     lines: list[str] = [
         '<meta charset="utf-8">',
@@ -68,34 +74,57 @@ def _build_head(meta: dict, summary: dict) -> str:
     return "\n".join(lines)
 
 
-def _build_chapter_section(chapter: dict, idx: int) -> str:
+def _build_chapter_section(chapter: dict, idx: int,
+                           langs: list[str] | None = None) -> str:
     """單章的 <section> 區塊。"""
-    title = _escape_html(str(chapter.get("title", "") or ""))
+    if langs is None:
+        langs = ["zh-TW"]
+    title_dict = chapter.get("title") or {}
+    if isinstance(title_dict, str):
+        title_dict = {"zh-TW": title_dict}
+    body_dict = chapter.get("body") or {}
+    if isinstance(body_dict, str):
+        body_dict = {"zh-TW": body_dict}
+
+    title_main = _pick(title_dict, [langs[0], "zh-TW"])
+    body_main = _pick(body_dict, [langs[0], "zh-TW"])
     start = float(chapter.get("start", 0) or 0)
-    zh = str(chapter.get("zh", "") or "")
 
     parts: list[str] = [
         f'<section id="ch-{idx:02d}">',
-        f"<h2>{title}</h2>",
+        f"<h2>{_escape_html(title_main)}</h2>",
         f'<time datetime="{_fmt_iso_duration(start)}">{fmt_time(start)}</time>',
-        f"<p>{_escape_html(zh)}</p>",
+        f"<p>{_escape_html(body_main)}</p>",
     ]
 
-    if not is_chinese_chapter(chapter):
-        en = chapter.get("en")
-        if en:
-            parts.append(f'<p class="en">{_escape_html(str(en))}</p>')
+    for lang in langs[1:]:
+        title_t = _pick(title_dict, [lang])
+        body_t = _pick(body_dict, [lang])
+        if title_t and body_t:
+            parts.append(f'<div class="translation" lang="{lang}">')
+            parts.append(f'<h3 class="translation-title">{_escape_html(title_t)}</h3>')
+            parts.append(f"<p>{_escape_html(body_t)}</p>")
+            parts.append("</div>")
 
     parts.append("</section>")
     return "\n".join(parts)
 
 
-def _build_toc(chapters: list[dict]) -> str:
-    """目錄區塊，每章一個指向對應 section 的連結。"""
+def _build_toc(chapters: list[dict],
+               main_lang: str | None = None) -> str:
+    """目錄區塊，每章一個指向對應 section 的連結。只列主語言標題。"""
+    if main_lang is None:
+        main_lang = "zh-TW"
     items: list[str] = []
     for i, chapter in enumerate(chapters, 1):
-        title = _escape_html(str(chapter.get("title", "") or ""))
+        title_dict = chapter.get("title") or {}
+        if isinstance(title_dict, str):
+            title_dict = {"zh-TW": title_dict}
+        title = _pick(title_dict, [main_lang, "zh-TW"])
+        title = _escape_html(str(title or ""))
         items.append(f'<li><a href="#ch-{i:02d}">{title}</a></li>')
+
+    return f'<nav><ul>{"".join(items)}</ul></nav>'
 
     return f'<nav><ul>{"".join(items)}</ul></nav>'
 
@@ -123,7 +152,7 @@ def _render_transcript(summary: dict) -> str:
             continue
         # 時間戳拆行，與 MD 一致（不改 chapters.py:_timed_text）
         body = re.sub(r"(?<!^)(\[\d{2}:\d{2}:\d{2}\])", r"\n\1", body, flags=re.M)
-        title = _escape_html(str(ch.get("title", "") or ""))
+        title = _escape_html(_pick(ch.get("title"), ["zh-TW"]))
         timerange = fmt_range(
             float(ch.get("start", 0) or 0),
             float(ch.get("end", 0) or 0),
@@ -226,8 +255,11 @@ section[id^="ch-"] { padding-bottom: 1.5rem; border-bottom: 1px solid var(--line
 section[id^="ch-"]:last-of-type { border-bottom: none; }
 section[id^="ch-"] h2 { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.5rem; }
 section[id^="ch-"] h2 time { font-weight: 400; }
-.en { margin-top: 0.75rem; padding-left: 1rem; border-left: 2px solid var(--line);
-      color: var(--fg-muted); font-size: 0.9375rem; }
+.translation { margin-top: 1.5em; padding-left: 1em; border-left: 3px solid var(--line); }
+.translation h3.translation-title {
+    font-size: 0.95em; font-weight: normal; color: var(--fg-muted);
+    margin: 0 0 0.5em 0; font-style: italic;
+}
 
 /* 逐字稿區段 */
 #transcript { margin-top: 3rem; padding-top: 2.5rem; border-top: 1px solid var(--line-strong); }
@@ -262,10 +294,14 @@ section[id^="ch-"] h2 time { font-weight: 400; }
 
 
 def render_html(summary: dict, meta: dict,
-                outdir: Path | str | None = None) -> Path:
+                outdir: Path | str | None = None,
+                langs: list[str] | None = None) -> Path:
     """組裝完整 HTML 並寫檔，回傳寫入路徑。"""
     if not meta.get("id"):
         raise RenderError("meta 缺少必要欄位：id")
+
+    if langs is None:
+        langs = ["zh-TW"]
 
     chapters = list(summary.get("chapters", []) or [])
     if not chapters:
@@ -277,11 +313,14 @@ def render_html(summary: dict, meta: dict,
     slug = slugify(title) or "untitled"
     out_dir = Path(outdir) if outdir is not None else Path.cwd()
 
-    head = _build_head(meta, summary)
+    head = _build_head(meta, summary, langs)
     css = _build_css()
-    toc = _build_toc(chapters)
+    toc = _build_toc(chapters, langs[0])
 
-    overall = str(summary.get("overall", "") or "")
+    overall_raw = summary.get("overall") or {}
+    if isinstance(overall_raw, str):
+        overall_raw = {"zh-TW": overall_raw}
+    overall_main = _pick(overall_raw, [langs[0], "zh-TW"])
     channel = str(meta.get("channel", "") or "")
 
     # <main> 不是裝飾：桌面版用 body{display:flex} 分成「目錄 | 內文」兩欄，
@@ -307,12 +346,12 @@ def render_html(summary: dict, meta: dict,
     if channel:
         html_parts.append(f'<p class="channel">{_escape_html(channel)}</p>')
 
-    if overall:
-        html_parts.append(f'<p class="overall">{_escape_html(overall)}</p>')
+    if overall_main:
+        html_parts.append(f'<p class="overall">{_escape_html(overall_main)}</p>')
 
     html_parts.append("<article>")
     for i, chapter in enumerate(chapters):
-        html_parts.append(_build_chapter_section(dict(chapter), i + 1))
+        html_parts.append(_build_chapter_section(dict(chapter), i + 1, langs))
     html_parts.append("</article>")
 
     # 逐字稿附錄必須在 </main> 之前（2026-12-05 修正）。

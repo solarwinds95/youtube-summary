@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 
 from .summarize import _provenance_warning
-from .render_common import fmt_range, fmt_time, is_chinese_chapter, slugify
+from .render_common import fmt_range, fmt_time, _pick, _clip3, slugify
+from .langs import LANG_DISPLAY
 from .local_guard import _safe_mkdir, _safe_write_path, _write_no_follow
 
 
@@ -46,7 +47,10 @@ def _escape_md(text: str, at_line_start: bool = False) -> str:
 
 
 
-def _render_header(meta: dict, summary: dict) -> str:
+def _render_header(meta: dict, summary: dict,
+                   langs: list[str] | None = None) -> str:
+    if langs is None:
+        langs = ["zh-TW"]
     title = _escape_md(str(meta.get("title", "untitled") or "untitled"), at_line_start=True)
     lines: list[str] = [f"# {title}", ""]
 
@@ -77,29 +81,50 @@ def _render_header(meta: dict, summary: dict) -> str:
         lines.append(warning)
         lines.append("")
 
-    overall = str(summary.get("overall", "") or "")
-    lines.extend(["## 一句話總結", "", overall, "", "---", "", "## 章節"])
+    overall_raw = summary.get("overall") or {}
+    if isinstance(overall_raw, str):
+        overall_raw = {"zh-TW": overall_raw}
+    main_lang = langs[0]
+    overall_main = _clip3(_pick(overall_raw, [main_lang, "zh-TW"]))
+    lines.extend(["## 一句話總結", "", overall_main])
+    for lang in langs[1:]:
+        text = _clip3(_pick(overall_raw, [lang]))
+        if text:
+            lines.extend(["", f"**{LANG_DISPLAY[lang]}** — {text}"])
+    lines.append("")
+    lines.extend(["---", "", "## 章節"])
     return "\n".join(lines)
 
 
-def _render_chapter(chapter: dict, idx: int) -> str:
-    title = _escape_md(str(chapter.get("title", "") or ""))
+def _render_chapter(chapter: dict, idx: int,
+                    langs: list[str] | None = None) -> str:
+    if langs is None:
+        langs = ["zh-TW"]
+    title_dict = chapter.get("title") or {}
+    if isinstance(title_dict, str):
+        title_dict = {"zh-TW": title_dict}
+    body_dict = chapter.get("body") or {}
+    if isinstance(body_dict, str):
+        body_dict = {"zh-TW": body_dict}
+
+    title_main = _pick(title_dict, [langs[0], "zh-TW"])
+    body_main = _pick(body_dict, [langs[0], "zh-TW"])
     timerange = fmt_range(
         float(chapter.get("start", 0) or 0),
         float(chapter.get("end", 0) or 0),
     )
-    zh = str(chapter.get("zh", "") or "")
 
     lines: list[str] = [
-        f"### {idx:02d}. {title}　`{timerange}`",
+        f"### {idx:02d}. {_escape_md(title_main)}　`{timerange}`",
         "",
-        zh,
+        body_main,
     ]
 
-    if not is_chinese_chapter(chapter):
-        en = chapter.get("en")
-        if en:
-            lines.extend(["", f"**English** — {en}"])
+    for lang in langs[1:]:
+        title_t = _pick(title_dict, [lang])
+        body_t = _pick(body_dict, [lang])
+        if title_t and body_t:
+            lines.extend(["", f"**{LANG_DISPLAY[lang]}** — {_escape_md(title_t)}", "", body_t])
 
     lines.append("")
     lines.append("---")
@@ -130,7 +155,7 @@ def _render_transcript(summary: dict) -> str:
 
         if not body:
             continue
-        title = _escape_md(str(ch.get("title", "") or ""))
+        title = _escape_md(_pick(ch.get("title"), ["zh-TW"]))
         timerange = fmt_range(
             float(ch.get("start", 0) or 0),
             float(ch.get("end", 0) or 0),
@@ -148,7 +173,8 @@ def _render_transcript(summary: dict) -> str:
 
 def render_markdown(summary: dict, meta: dict,
                     outdir: Path | None = None,
-                    out_path: Path | None = None) -> Path:
+                    out_path: Path | None = None,
+                    langs: list[str] | None = None) -> Path:
     """輸出 {video_id}-{slug}.md，回傳寫入路徑。
 
     out_path 若指定，解析後必須仍在 outdir 之內，否則拒絕寫入（工單安全-1）。
@@ -163,9 +189,9 @@ def render_markdown(summary: dict, meta: dict,
 
     chapters = list(summary.get("chapters", []) or [])
 
-    parts: list[str] = [_render_header(meta, summary)]
+    parts: list[str] = [_render_header(meta, summary, langs)]
     for i, ch in enumerate(chapters):
-        parts.append(_render_chapter(dict(ch), i + 1))
+        parts.append(_render_chapter(dict(ch), i + 1, langs))
 
     transcript_block = _render_transcript(summary)
     if transcript_block:

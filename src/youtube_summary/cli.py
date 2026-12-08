@@ -52,9 +52,14 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--whisper", dest="whisper", action="store_true",
                         help="強制用本地轉錄（忽略現有字幕）")
     parser.add_argument("--source-lang", dest="source_lang", default=None,
-                        help="來源語言（zh/en/de/fr/nl/ja/ko）；不給＝自動偵測字幕軌")
+                        help="來源語言（zh,en,de,fr,nl,ja,ko）；不給＝自動偵測字幕軌")
     parser.add_argument("--lang", dest="lang", default=None,
                         help="給定即嚴格：只選該語言字幕軌，不退他語；不給＝自動（metadata 繁化仍用 zh-TW）")
+    parser.add_argument(
+        "--out-lang", dest="out_lang", default="zh-TW",
+        help="輸出語言，逗號分隔，順序即呈現順序；第一個為主語言。"
+             "可用：zh-TW,zh-CN,en,de,fr,nl,ja,ko（預設 zh-TW，不翻譯）",
+    )
     parser.add_argument("-v", "--verbose", dest="verbose", action="store_true",
                         help="詳細輸出")
     parser.add_argument("--format", dest="format", default="md",
@@ -230,7 +235,14 @@ def check_existing(outdir, video_id: str, formats: list[str],
 
 from .fetch import fetch_audio, fetch_meta, fetch_subs
 from .vtt import parse_vtt, pick_source, to_taiwan
-from .langs import map_track_lang, resolve_explicit_source
+from .langs import (
+    map_track_lang,
+    resolve_explicit_source,
+    parse_out_langs,
+    validate_out_langs,
+    needs_translation,
+)
+from .translate import translate_summary
 from .transcribe import extract_vocabulary, transcribe_detect
 from .chapters import split_chapters
 from . import progress
@@ -336,6 +348,13 @@ def _to_taiwan_meta(meta: dict, lang: str) -> dict:
     return out
 
 
+def _title_to_taiwan(meta: dict, out_langs: list[str]) -> dict:
+    """Title traditional Chinese only when main language is zh-TW; otherwise return as-is (round3 ruling A)."""
+    if out_langs and out_langs[0] == "zh-TW":
+        return _to_taiwan_meta(meta, "zh-TW")
+    return meta
+
+
 def acquire_transcript(source, url: str, lang: str, workdir, whisper: bool,
                        vocabulary: list[str] | None = None,
                        source_lang: str | None = None):
@@ -429,13 +448,14 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     #   track_lang  = "ko-orig" / "zh-Hans" / "de"  → yt-dlp 的 --sub-lang 要這個
     #   source_code = "ko" / "zh" / "de"             → OpenCC 與摘要要這個
     # 先前兩者共用 chosen_lang，等於把 track 名餵給 OpenCC 的語言判斷。
+    out_langs = parse_out_langs(_opt(opts, "out_lang", "zh-TW"))
     if source_lang_opt and not source.get("lang"):
         track_lang = ""
         source_code = source_lang_opt
     else:
         track_lang = source.get("lang") or _opt(opts, "lang", None) or "zh-TW"
         source_code = map_track_lang(track_lang)
-    meta = _to_taiwan_meta(meta, source_code)
+    meta = _title_to_taiwan(meta, out_langs)
 
     kind = source.get("kind", "")
     progress.emit(
@@ -451,7 +471,7 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     progress.note(f"{len(transcript)} 段逐字稿")
 
     progress.emit("切分章節")
-    chapters = split_chapters(meta, transcript)
+    chapters = split_chapters(meta, transcript, lang=source_code)
     if not chapters:
         raise CLIError("章節為空，無法產出摘要")
     progress.note(f"{len(chapters)} 章")
@@ -460,22 +480,24 @@ def run_pipeline(url: str, opts, tmp_dir, out_dir,
     summarized_chapters, overall = summarize_all(chapters, meta, source_code)
     summary = {
         "chapters": summarized_chapters,
-        "overall": overall,
+        "overall": {"zh-TW": overall},
         "provenance": _provenance,
     }
+    if any(needs_translation(source_code, t) for t in out_langs):
+        translate_summary(summary, source_code, out_langs)
 
     results: dict = {"md": None, "pdf": None, "html": None}
 
     progress.emit("渲染 Markdown")
-    results["md"] = render_markdown(summary, meta, outdir=out_dir)
+    results["md"] = render_markdown(summary, meta, outdir=out_dir, langs=out_langs)
 
     # 用 wanted 而非請求的全部格式：md 缺、pdf 已存在時，不重渲染既有 pdf。
     if "pdf" in wanted:
         progress.emit("渲染 PDF")
-        results["pdf"] = render_pdf(summary, meta, outdir=out_dir)
+        results["pdf"] = render_pdf(summary, meta, outdir=out_dir, langs=out_langs)
     if "html" in wanted:
         progress.emit("渲染 HTML")
-        results["html"] = render_html(summary, meta, outdir=out_dir)
+        results["html"] = render_html(summary, meta, outdir=out_dir, langs=out_langs)
     progress.done()
     return results
 
@@ -508,36 +530,39 @@ def finish_pipeline(url: str, opts, out_dir, video_id: str,
     #   track_lang  = "ko-orig" / "zh-Hans" / "de"  → yt-dlp 的 --sub-lang 要這個
     #   source_code = "ko" / "zh" / "de"             → OpenCC 與摘要要這個
     # 先前兩者共用 chosen_lang，等於把 track 名餵給 OpenCC 的語言判斷。
+    out_langs = parse_out_langs(_opt(opts, "out_lang", "zh-TW"))
     if source_lang_opt and not source.get("lang"):
         track_lang = ""
         source_code = source_lang_opt
     else:
         track_lang = source.get("lang") or _opt(opts, "lang", None) or "zh-TW"
         source_code = map_track_lang(track_lang)
-    meta = _to_taiwan_meta(meta, source_code)
+    meta = _title_to_taiwan(meta, out_langs)
     transcript, provenance, _src_lang = acquire_transcript(
         source, url, track_lang, tmp_dir, _opt(opts, "whisper", False),
         source_lang=_opt(opts, "source_lang", None),
     )
 
-    chapters = split_chapters(meta, transcript)
+    chapters = split_chapters(meta, transcript, lang=source_code)
     if not chapters:
         raise CLIError("章節為空，無法補產 pdf/html")
 
     summarized_chapters, overall = summarize_all(chapters, meta, source_code)
     summary = {
         "chapters": summarized_chapters,
-        "overall": overall,
+        "overall": {"zh-TW": overall},
         "provenance": provenance,
     }
+    if any(needs_translation(source_code, t) for t in out_langs):
+        translate_summary(summary, source_code, out_langs)
 
 
     results: dict = {"md": md_path, "pdf": None, "html": None}
 
     if "pdf" in wanted:
-        results["pdf"] = render_pdf(summary, meta, outdir=out_dir)
+        results["pdf"] = render_pdf(summary, meta, outdir=out_dir, langs=out_langs)
     if "html" in wanted:
-        results["html"] = render_html(summary, meta, outdir=out_dir)
+        results["html"] = render_html(summary, meta, outdir=out_dir, langs=out_langs)
     return results
 
 
@@ -635,7 +660,22 @@ def main(argv=None) -> int:
         "whisper": args.whisper,
         "lang": args.lang,
         "source_lang": explicit_source_lang,
+        "out_lang": args.out_lang,
     }
+    # §7.2: validate output languages before any LLM call
+    out_langs = parse_out_langs(_opt(opts, "out_lang", "zh-TW"))
+    try:
+        validate_out_langs(out_langs)
+    except CLIError as exc:
+        record_failure(base_dir, args.url, video_id, str(exc), exc.kind)
+        print(f"錯誤：{exc}", file=sys.stderr)
+        return 1
+    if len(out_langs) > 1:
+        print(
+            "提示：多語輸出會增加 LLM 呼叫次數；建議先確認已載入適合的模型。",
+            file=sys.stderr,
+        )
+
     need_text = "md" in missing
 
     # 成果按「日期/標題」分夾，放在 base_dir 底下：

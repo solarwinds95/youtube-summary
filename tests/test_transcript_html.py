@@ -27,11 +27,12 @@ def _meta(**overrides):
 def _chapter(idx, **overrides):
     ch = {
         "index": idx - 1,
-        "title": f"第 {idx} 章",
         "start": float((idx - 1) * 60),
         "end": float(idx * 60),
         "text": "純文字逐字稿",
         "text_timed": "[00:00:00] 純文字逐字稿\n[00:01:00] 第二句",
+        "title": {"zh-TW": f"第 {idx} 章"},
+        "body": {"zh-TW": f"第 {idx} 章的中文摘要。"},
         "zh": f"第 {idx} 章的中文摘要。",
         "en": None,
         "lang": "zh",
@@ -222,7 +223,7 @@ def test_chapter_summary_is_escaped():
 
     from youtube_summary.render_html import render_html
 
-    ch = _chapter(1, zh="前段<br>中段<b>粗體</b>後段")
+    ch = _chapter(1, body={"zh-TW": "前段<br>中段<b>粗體</b>後段"})
     summary = _summary([ch])
     meta = _meta()
 
