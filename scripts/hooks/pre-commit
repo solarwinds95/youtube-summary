@@ -1,0 +1,117 @@
+#!/bin/sh
+# Fast gates before a commit lands. Runs only what is cheap enough that no one
+# will be tempted to use --no-verify:
+#   ruff  (seconds)  undefined names, duplicate defs, dead imports
+#   mypy  (seconds)  signature and type-contract mismatches between modules
+# The test suite is NOT here: it takes ~65s, which is too slow for every commit.
+# Run it explicitly before pushing. CI (or a deliberate `pytest` run) covers it.
+#
+# Added 2026-11-28 after a 13-round review accumulated 64 blockers that ruff and
+# mypy would have caught mechanically: several were "renamed the thing, missed a
+# caller" and "list[Path] vs list[Path | None]".
+#
+# 2026-12-01: fail-open removed. Previously a missing venv or a missing
+# ci_preflight.sh made this hook exit 0 -- the commit went through with no gates
+# at all and said nothing. A gate that cannot run must say so and refuse, not
+# quietly wave the commit past. Only two cases still exit 0, and both mean
+# "there is genuinely nothing to check": not inside a git repo, and nothing
+# staged.
+
+# Not in a repo: git runs hooks from the repo root, so this should not happen.
+# Exiting 0 here cannot skip a check that would otherwise have run.
+REPO=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+
+if ! cd "$REPO"; then
+    echo "" >&2
+    echo "🛑 pre-commit: 無法切換到 $REPO" >&2
+    echo "   閘門沒有執行，拒絕在未檢查的情況下 commit。" >&2
+    exit 1
+fi
+
+# Nothing staged: no gates needed. Checked before the tool checks so an empty
+# commit does not fail for an unrelated reason.
+ANY_STAGED=$(git diff --cached --name-only 2>/dev/null || true)
+[ -z "$ANY_STAGED" ] && exit 0
+
+# --- find a Python that can run the gates -----------------------------
+# Two locations, in order:
+#   $REPO/.venv          -- a plain clone
+#   worktree's venv      -- `git worktree add` produces a tree with no .venv of
+#                           its own; the shared repo's venv is the right one.
+# If neither exists we refuse. This is the case that used to be silent.
+VENV_PY=""
+for CANDIDATE in \
+    "$REPO/.venv/bin/python" \
+    "$(git rev-parse --git-common-dir 2>/dev/null | xargs -I{} dirname {})/.venv/bin/python"
+do
+    if [ -x "$CANDIDATE" ]; then
+        VENV_PY="$CANDIDATE"
+        break
+    fi
+done
+
+if [ -z "$VENV_PY" ]; then
+    echo "" >&2
+    echo "🛑 pre-commit: 找不到能跑 ruff/mypy 的 Python" >&2
+    echo "   試過:" >&2
+    echo "     $REPO/.venv/bin/python" >&2
+    echo "     <git 共用目錄>/.venv/bin/python" >&2
+    echo "   修法: python3 -m venv '$REPO/.venv' && '$REPO/.venv/bin/pip' install -e '.[test]'" >&2
+    echo "   閘門沒有執行，拒絕在未檢查的情況下 commit。" >&2
+    exit 1
+fi
+
+# --- ci_preflight.sh must exist ---------------------------------------
+# It used to be `if [ -x ... ]; then`, so a renamed or moved script silently
+# removed the preflight from every commit.
+if [ ! -x "$REPO/scripts/ci_preflight.sh" ]; then
+    echo "" >&2
+    echo "🛑 pre-commit: 找不到 $REPO/scripts/ci_preflight.sh" >&2
+    echo "   這個腳本負責在推送前抓出 CI 會紅的原因。" >&2
+    echo "   它不見了，等於這道檢查消失。" >&2
+    exit 1
+fi
+
+# Two different questions, so do not let one short-circuit the other:
+#   PY_STAGED   -- should ruff/mypy run?  (only .py changes)
+#   ANY_STAGED  -- should preflight run?  (it also reads ci.yml and configs)
+PY_STAGED=$(git diff --cached --name-only 2>/dev/null | grep -E '\.py$' || true)
+
+FAILED=0
+
+# --- CI preflight (fastest: one grep-level scan) ----------------------
+# Names any test that shells out to a program absent from ubuntu-latest.
+# Three CI runs in a row failed on exactly this (ffmpeg, pdftotext, say);
+# catching it before the push costs a second.
+if ! "$REPO/scripts/ci_preflight.sh" >/tmp/yt-precommit-preflight.log 2>&1; then
+    echo ""
+    echo "🛑 CI preflight 失敗（推送後 CI 會紅，原因見下）"
+    sed 's/^/   /' /tmp/yt-precommit-preflight.log
+    FAILED=1
+fi
+
+# --- ruff (only when Python changed) ----------------------------------
+if [ -n "$PY_STAGED" ] && ! "$VENV_PY" -m ruff check . >/tmp/yt-precommit-ruff.log 2>&1; then
+    echo ""
+    echo "🛑 ruff 失敗（未定義名稱 / 重複定義 / 死 import）"
+    sed 's/^/   /' /tmp/yt-precommit-ruff.log | head -20
+    echo "   完整輸出：/tmp/yt-precommit-ruff.log"
+    FAILED=1
+fi
+
+# --- mypy (only when Python changed) ----------------------------------
+if [ -n "$PY_STAGED" ] && ! "$VENV_PY" -m mypy src >/tmp/yt-precommit-mypy.log 2>&1; then
+    echo ""
+    echo "🛑 mypy 失敗（型別契約不一致）"
+    sed 's/^/   /' /tmp/yt-precommit-mypy.log | head -20
+    echo "   完整輸出：/tmp/yt-precommit-mypy.log"
+    FAILED=1
+fi
+
+if [ "$FAILED" -ne 0 ]; then
+    echo ""
+    echo "修正後再 commit。要跳過（不建議）：git commit --no-verify"
+    exit 1
+fi
+
+exit 0

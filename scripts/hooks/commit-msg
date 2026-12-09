@@ -1,0 +1,87 @@
+#!/bin/sh
+# commit-msg hook — 主代理不得直接改 src/ 或 tests/
+#
+# 三條分支（2026-12-09 使用者定案，本地優先）：
+#   staged 含 src/ 或 tests/ 時：
+#     [main-authorized-by-user] → 必須有 Delegated-By: <uuid>，否則擋
+#     [external-contributor]    → 放行（外部貢獻者明確聲明）
+#     都沒有                     → 擋，訊息教兩種標記
+#
+# 為什麼不用 git config user.name 判斷身分：
+#   user.name 是「提交者自我聲稱」，任何 clone 的人都能設成同一個字串。
+#   它從來不是身分驗證，只是字串。所以我們不判斷「誰」，
+#   只判斷「有沒有留下該留的證據」。
+#
+# 為什麼本地優先、不管外部辨識：
+#   本地能真正驗證的只有兩件事 —— staged 的檔案（git 自己算的）、
+#   message 的內容（字串比對）。提交者是誰、有沒有用 --no-verify，
+#   本地都驗不了。所以做到這兩件，其餘交給 CI。
+set -uo pipefail
+
+MSG_FILE="${1:?commit message file required}"
+
+STAGED="$(git diff --cached --name-only 2>/dev/null | grep -E '^(src|tests)/' || true)"
+[ -z "$STAGED" ] && exit 0
+
+if grep -q '\[external-contributor\]' "$MSG_FILE"; then
+  # 外部貢獻者：明確聲明即放行。我們的授權規則只對自己的 agent 有意義。
+  exit 0
+fi
+
+if ! grep -q '\[main-authorized-by-user\]' "$MSG_FILE"; then
+  {
+    echo ""
+    echo "🛑 這個 commit 改了 src/ 或 tests/"
+    echo ""
+    echo "需要在 commit message 加以下其中一個標記："
+    echo ""
+    echo "  [main-authorized-by-user]   本專案主代理的 commit（還需 Delegated-By）"
+    echo "  [external-contributor]      外部貢獻者的 commit"
+    echo ""
+    echo "改動的檔案："
+    printf '%s\n' "$STAGED" | sed 's/^/     /'
+    echo ""
+  } >&2
+  exit 1
+fi
+
+# 先抓整段值（不限字元集），再驗格式。若限定 [0-9a-fA-F-]，
+# `Delegated-By: not-uuid` 會抓不到、誤報成「缺少」而不是「格式錯誤」——
+# 兩種錯誤的修法完全不同，訊息必須分開（2026-12-09 實測）。
+DELEGATED="$(grep -Eo 'Delegated-By:[[:space:]]*[^[:space:]]+' "$MSG_FILE" | head -1 || true)"
+if [ -z "$DELEGATED" ]; then
+  {
+    echo ""
+    echo "🛑 主代理 commit 還需要 Delegated-By"
+    echo ""
+    echo "為什麼：[main-authorized-by-user] 只表示「主代理親自 commit」，"
+    echo "        不表示「主代理可自己實作」。實作必須派工，run_id 即證據。"
+    echo ""
+    echo "正確做法："
+    echo "  1. 寫任務書到 .scratch/<slug>/issues/NN-*.md"
+    echo "  2. 派 subagent 實作（sessions_spawn），取得 run_id"
+    echo "  3. 自己驗收，通過後 commit 並加："
+    echo "       [main-authorized-by-user]"
+    echo "       Delegated-By: <run_id>"
+    echo ""
+    echo "改動的檔案："
+    printf '%s\n' "$STAGED" | sed 's/^/     /'
+    echo ""
+  } >&2
+  exit 1
+fi
+
+RUN_ID="${DELEGATED##*:}"
+RUN_ID="${RUN_ID// /}"
+if ! printf '%s' "$RUN_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
+  {
+    echo ""
+    echo "🛑 Delegated-By 的 run_id 格式錯誤"
+    echo "   收到: $RUN_ID"
+    echo "   要求: UUID（xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）"
+    echo ""
+  } >&2
+  exit 1
+fi
+
+exit 0

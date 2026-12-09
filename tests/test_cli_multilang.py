@@ -121,15 +121,38 @@ def test_validate_happens_before_llm_call(monkeypatch, tmp_path):
     assert not llm_calls, f"驗證應早於任何 pipeline 呼叫，但已呼叫：{llm_calls}"
 
 
+def test_empty_out_lang_exits_nonzero(monkeypatch, tmp_path, capsys):
+    """--out-lang 空字串應在**驗證階段**拒絕，回非零且帶明確訊息。
 
-    """--out-lang 空字串應在驗證階段拒絕，回非零。"""
+    守的突變：`validate_out_langs` 對空清單放行（拿掉 `if not langs: raise`）。
+
+    **只斷言 `code != 0` 是假綠**（2026-12-09 實測）：驗證放行後，空的
+    out_langs 一路傳到渲染階段照樣爆錯、rc 一樣是 1，測試仍綠。而且那條
+    路徑會**真的去打 LLM**（實測 19.7 秒）。
+
+    所以要同時驗三件事：
+      1. rc 非零
+      2. 訊息是「--out-lang 不能為空」（證明擋在驗證層）
+      3. 完全沒進 pipeline（llm_calls 空）
+    """
+    llm_calls: list[str] = []
     _common_mocks(monkeypatch, tmp_path)
     monkeypatch.setattr(cli, "check_existing",
                         lambda o, v, fmts: ({}, list(fmts)))
+    monkeypatch.setattr(cli, "split_chapters",
+                        lambda *a, **k: (llm_calls.append("split") or []))
+    monkeypatch.setattr(cli, "acquire_transcript",
+                        lambda *a, **k: (llm_calls.append("acquire") or ([], "", "")))
 
     code = cli.main(["https://www.youtube.com/watch?v=dQw4w9WgXcQ",
                      "-o", str(tmp_path), "--out-lang", ""])
-    assert code != 0
+
+    captured = capsys.readouterr()
+    assert code != 0, "空 out-lang 應該非零退出"
+    assert "--out-lang 不能為空" in captured.out + captured.err, (
+        f"錯誤訊息應指出 --out-lang 為空，實際：{captured.out + captured.err!r}"
+    )
+    assert not llm_calls, f"驗證應早於 pipeline，但已呼叫：{llm_calls}"
 
 
 def test_invalid_out_lang_rejected_before_llm_call(monkeypatch, tmp_path):
