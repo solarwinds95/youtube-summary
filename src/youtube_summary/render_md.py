@@ -86,8 +86,15 @@ def _render_header(meta: dict, summary: dict,
         overall_raw = {"zh-TW": overall_raw}
     main_lang = langs[0]
     overall_main = _clip3(_pick(overall_raw, [main_lang, "zh-TW"]))
-    lines.extend(["## 一句話總結", "", overall_main])
+    lines.extend(["## 摘要", "", overall_main])
+    # 主段會回退到 zh-TW（main_lang 沒有 overall 時）。若 zh-TW 也在 langs 內，
+    # 下面的迴圈會把它再列一次 —— 同一句話出現兩次（H10 實測，2026-12-09）。
+    # 先算出主段實際用的語言，其餘跳過它。
+    _main_cands = [c for c in [main_lang, "zh-TW"] if _pick(overall_raw, [c])]
+    _main_key = _main_cands[0] if _main_cands else None
     for lang in langs[1:]:
+        if lang == _main_key:
+            continue
         text = _clip3(_pick(overall_raw, [lang]))
         if text:
             lines.extend(["", f"**{LANG_DISPLAY[lang]}** — {text}"])

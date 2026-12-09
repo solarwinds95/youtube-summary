@@ -55,7 +55,8 @@ def _image_src(path_or_url: str) -> str:
 
 # ── Seam 3：封面 ──────────────────────────────────────────
 
-def _render_cover(meta: Mapping, thumbnail, overall: str | dict = "") -> str:
+def _render_cover(meta: Mapping, thumbnail, overall: str | dict = "",
+                  overall_langs: list[str] | None = None) -> str:
     title = _escape(str(meta.get("title", "untitled") or "untitled"))
     channel = _escape(str(meta.get("channel", "") or ""))
     duration = meta.get("duration")
@@ -76,15 +77,41 @@ def _render_cover(meta: Mapping, thumbnail, overall: str | dict = "") -> str:
             f'<p class="cover-date">處理於 {today}</p>',
         ]
     )
-    # 一句話總結放在封面。MD 與 HTML 都有這段，PDF 缺了就不是同一份內容；
+    # 摘要放在封面。MD 與 HTML 都有這段，PDF 缺了就不是同一份內容；
     # 讀者拿到 PDF 時看不到「這支影片講什麼」的結論。
+    # 使用者裁定 B（2026-12-09）：列出 --out-lang 的全部語言。
+    _overall_items: list[tuple[str, str]] = []
     if isinstance(overall, dict):
-        overall_str = _pick(overall, ["zh-TW"])
+        _want = overall_langs if overall_langs else ["zh-TW"]
+        # 主段可回退到 zh-TW；記錄它實際用的語言，避免 alt 再列一次。
+        _main_key = None
+        for _i, _lang in enumerate(_want):
+            _cands = [_lang, "zh-TW"] if _i == 0 else [_lang]
+            _t = _pick(overall, _cands)
+            if _i == 0:
+                for _c in _cands:
+                    if _pick(overall, [_c]):
+                        _main_key = _c
+                        break
+            elif _lang == _main_key:
+                continue
+            if _t and _t.strip():
+                _overall_items.append((_lang, _t.strip()))
     else:
-        overall_str = str(overall or "")
+        _s = str(overall or "").strip()
+        if _s:
+            _overall_items.append(("", _s))
 
-    if overall_str.strip():
-        parts.append(f'<p class="cover-overall">{_escape(overall_str.strip())}</p>')
+    for _i, (_lang, _text) in enumerate(_overall_items):
+        if _i == 0:
+            parts.append(f'<p class="cover-overall">{_escape(_text)}</p>')
+        else:
+            _disp = LANG_DISPLAY.get(_lang, _lang)
+            parts.append(
+                f'<p class="cover-overall cover-overall-alt" lang="{_lang}">'
+                f'<span class="tr-label">{_escape(_disp)}</span> '
+                f'{_escape(_text)}</p>'
+            )
     parts.extend(
         [
             "</section>",
@@ -274,11 +301,13 @@ def _build_html(summary: Mapping, meta: Mapping,
         f"<style>{_CSS}</style>",
         "</head><body>",
     ]
-    # overall 現在是 dict（工單 04）。封面只放主語言，用 _pick 取。
+    # overall 現在是 dict（工單 04）。封面列出 --out-lang 的全部語言
+    # （使用者裁定 B，2026-12-09），主語言用 .cover-overall、其餘用 -alt。
     # str(dict) 會輸出 "{'zh-TW': '...'}" 的殘骸，pdftotext 讀得到但人看不下去。
     _overall_raw = summary.get("overall") or {}
-    _overall_main = _pick(_overall_raw, [langs[0], "zh-TW"])
-    parts.append(_render_cover(cover_meta, None, overall=_overall_main))
+    parts.append(
+        _render_cover(cover_meta, None, overall=_overall_raw, overall_langs=langs)
+    )
     # 目錄頁。移除抽幀時這一行被誤刪，test_toc_has_page_numbers 抓到
     # （PDF 只剩封面→章節，pdftotext 第 2 頁找不到任何「章節N + 頁碼」）。
     parts.append(_render_toc(chapters, langs[0]))

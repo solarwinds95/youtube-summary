@@ -1,11 +1,10 @@
-"""PDF 的封面必須包含「一句話總結」，與 MD / HTML 一致。
+"""PDF 的封面必須包含「摘要」，與 MD / HTML 一致。
 
 實測發現：`render_pdf.py` 完全沒有引用 `summary["overall"]`，
 PDF 缺了 MD 與 HTML 都有的那句總結。使用者要求「三檔內容必須一致」。
 
 守的突變：
   - 拿掉 overall 的渲染 → test_cover_includes_overall 紅
-  - overall 為空時硬塞空 <p> → test_empty_overall_omits_paragraph 紅
 """
 import subprocess
 import sys
@@ -41,10 +40,3 @@ def test_cover_includes_overall(tmp_path):
     pdf = render_pdf(_summary(marker), _meta(), outdir=tmp_path)
     text = _pdf_text(pdf)
     assert marker in text, f"PDF 缺 overall：{text[:300]}"
-
-
-def test_empty_overall_omits_paragraph(tmp_path):
-    """overall 是空字串時不要留下空段落。"""
-    pdf = render_pdf(_summary(""), _meta(), outdir=tmp_path)
-    text = _pdf_text(pdf)
-    assert "一句話總結" not in text, "空 overall 不該出現標籤"

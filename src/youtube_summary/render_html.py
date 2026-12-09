@@ -7,6 +7,7 @@ from pathlib import Path
 
 
 from .errors import RenderError
+from .langs import LANG_DISPLAY
 from .render_common import fmt_time, fmt_range, _pick, slugify
 from .local_guard import _safe_write_path, _write_no_follow
 _ESCAPE_MAP = {
@@ -321,6 +322,21 @@ def render_html(summary: dict, meta: dict,
     if isinstance(overall_raw, str):
         overall_raw = {"zh-TW": overall_raw}
     overall_main = _pick(overall_raw, [langs[0], "zh-TW"])
+    # 使用者裁定 B（2026-12-09）：摘要要列出 --out-lang 的全部語言，
+    # 不是只給主語言。主語言用 .overall，其餘用 .overall-alt。
+    #
+    # 主段會回退到 zh-TW（langs[0] 沒有 overall 時）。若 zh-TW 也在
+    # langs 內，alt 迴圈會把它再列一次 —— 同一句話出現兩次。
+    # 所以先算出「主段實際用的是哪個語言」，其餘迴圈跳過它。
+    _main_cands = [c for c in [langs[0], "zh-TW"] if _pick(overall_raw, [c])]
+    _main_key = _main_cands[0] if _main_cands else None
+    overall_alts: list[tuple[str, str]] = []
+    for _lang in langs[1:]:
+        if _lang == _main_key:
+            continue
+        _t = _pick(overall_raw, [_lang])
+        if _t:
+            overall_alts.append((_lang, _t))
     channel = str(meta.get("channel", "") or "")
 
     # <main> 不是裝飾：桌面版用 body{display:flex} 分成「目錄 | 內文」兩欄，
@@ -348,6 +364,13 @@ def render_html(summary: dict, meta: dict,
 
     if overall_main:
         html_parts.append(f'<p class="overall">{_escape_html(overall_main)}</p>')
+    for _lang, _t in overall_alts:
+        _disp = LANG_DISPLAY.get(_lang, _lang)
+        html_parts.append(
+            f'<p class="overall overall-alt" lang="{_lang}">'
+            f'<span class="tr-label">{_escape_html(_disp)}</span> '
+            f'{_escape_html(_t)}</p>'
+        )
 
     html_parts.append("<article>")
     for i, chapter in enumerate(chapters):

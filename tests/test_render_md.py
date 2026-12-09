@@ -158,7 +158,9 @@ def test_header_contains_metadata_and_overall():
     assert "> **來源**：https://youtube.com/watch?v=vid123" in md
     assert "> **頻道**：測試頻道" in md
     assert "01:01:40" in md or "章節數**：1" in md
-    assert "## 一句話總結" in md
+    assert "## 摘要" in md
+    # 只驗「標題那行」，不能驗全文——摘要內容本身就寫著「這是整體一句話總結。」
+    assert "## 一句話總結" not in md, "標題應為「摘要」（裁定 2026-12-09）"
     assert "這是整體一句話總結。" in md
 
 
