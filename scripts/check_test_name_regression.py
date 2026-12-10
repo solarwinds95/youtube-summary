@@ -91,6 +91,7 @@ commit message 當作給人看的說明，但程式不讀 commit。會讀 commit
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -111,6 +112,33 @@ def collect() -> tuple[list[str], str]:
         return [], r.stderr or r.stdout
     ids = [ln.strip() for ln in r.stdout.splitlines() if "::" in ln]
     return ids, r.stderr
+
+
+def read_baseline(rev: str) -> tuple[set[str], str]:
+    """從 git rev 讀 tests/inventory.txt。回傳 (行集合, 錯誤訊息)。"""
+    if rev == "0" * 40:
+        return set(), ("GATE_BASE 是 40 個 0（首次 push 事件），不可當基線。"
+                       "請提供真實的 base sha。")
+    r = subprocess.run(
+        ["git", "show", f"{rev}:tests/inventory.txt"],
+        cwd=ROOT, capture_output=True, text=True,
+    )
+    if r.returncode != 0:
+        return set(), (f"無法從 base {rev} 讀取 tests/inventory.txt："
+                       f"{(r.stderr or '').strip()[:200]}")
+    return set(r.stdout.splitlines()), ""
+
+
+def resolve_base(arg_base: str | None) -> str:
+    """優序：--base > GATE_BASE > origin/master。都沒有回空字串。"""
+    if arg_base:
+        return arg_base
+    env = os.environ.get("GATE_BASE")
+    if env:
+        return env
+    r = subprocess.run(["git", "rev-parse", "--verify", "origin/master"],
+                       cwd=ROOT, capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else ""
 
 
 def func_id(node_id: str) -> str:
@@ -160,6 +188,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--update", action="store_true", help="寫入/更新 inventory")
     ap.add_argument("--init", action="store_true",
                     help="從無到有建立 inventory（僅在缺檔時使用）")
+    ap.add_argument("--base", metavar="<rev>",
+                    help="基線來源的 git rev（預設 GATE_BASE，再退到 origin/master）")
     ap.add_argument("--accept-removals", metavar="<file>",
                     help="宣告移除的測試清單檔")
     ap.add_argument("--expect-total", type=int, metavar="<N>",
@@ -299,7 +329,21 @@ def main(argv: list[str]) -> int:
         summary_tail(None, [])
         return 2
 
-    baseline = set(INVENTORY.read_text(encoding="utf-8").splitlines())
+    base_rev = resolve_base(args.base)
+    if not base_rev:
+        print("🛑 找不到基線來源：沒有 --base、沒有 GATE_BASE、也沒有 origin/master。",
+              file=sys.stderr)
+        print("   修法：設 --base <rev> 或 GATE_BASE=<rev>，或 git fetch origin",
+              file=sys.stderr)
+        summary_tail(None, [])
+        return 2
+
+    baseline, base_err = read_baseline(base_rev)
+    if base_err:
+        print(f"🛑 {base_err}", file=sys.stderr)
+        summary_tail(None, [])
+        return 2
+
     if not baseline:
         print("🛑 inventory 是空的（0 條）——這不是「所有測試都是新增」，是基線損毀。",
               file=sys.stderr)
@@ -318,25 +362,52 @@ def main(argv: list[str]) -> int:
     print(f"inventory {len(baseline)} 條 / 現在收集 {len(current)} 條", file=sys.stderr)
 
     if added_full:
-        print(f"\n新增 {len(added_full)} 條（不擋，記得 --update）：", file=sys.stderr)
+        print(f"\n🛑 新增 {len(added_full)} 條（inventory 未同步）：", file=sys.stderr)
         for a in added_full[:20]:
             print(f"  + {a}", file=sys.stderr)
         if len(added_full) > 20:
             print(f"  …（共 {len(added_full)} 條）", file=sys.stderr)
-
-    if missing_funcs:
-        print(f"\n🛑 函式層消失 {len(missing_funcs)} 個：", file=sys.stderr)
-        for f in missing_funcs:
-            print(f"  - {f}", file=sys.stderr)
+        print("", file=sys.stderr)
+        print("跑 --update 把新增登記進 inventory（新增不會被拒絕，但必須登記）。",
+              file=sys.stderr)
 
     if missing_full:
         print(f"\n🛑 案例層消失 {len(missing_full)} 條：", file=sys.stderr)
         for m in missing_full:
             print(f"  - {m}", file=sys.stderr)
-        print("", file=sys.stderr)
-        print("這是「def 行被吃掉」或「整條測試被刪」的信號。", file=sys.stderr)
-        print("若是刻意刪除，寫一份 --accept-removals 清單逐條宣告。", file=sys.stderr)
-        summary_tail(None, missing_full)
+        declared: set[str] = set()
+        if args.accept_removals:
+            try:
+                declared = parse_removals(args.accept_removals)
+            except OSError as e:
+                print(f"🛑 無法讀取 --accept-removals 檔案：{e}", file=sys.stderr)
+                summary_tail(None, missing_full)
+                return 2
+
+        undescribed = [m for m in missing_full if m not in declared]
+        stale = sorted(declared - set(missing_full))
+
+        if stale:
+            print(f"\n🛑 宣告了實際沒消失的 {len(stale)} 條：", file=sys.stderr)
+            for s in stale:
+                print(f"  + {s}", file=sys.stderr)
+            summary_tail(None, missing_full)
+            return 1
+
+        if undescribed:
+            print(f"\n🛑 案例層消失 {len(undescribed)} 條（未宣告）：", file=sys.stderr)
+            for m in undescribed:
+                print(f"  - {m}", file=sys.stderr)
+            print("", file=sys.stderr)
+            print("這是「def 行被吃掉」或「整條測試被刪」的信號。", file=sys.stderr)
+            print("若是刻意刪除，寫一份 --accept-removals 清單逐條宣告。", file=sys.stderr)
+            summary_tail(None, undescribed)
+            return 1
+
+        print(f"\n✅ 已接受 {len(missing_full)} 條移除（全部已宣告）", file=sys.stderr)
+
+    if added_full:
+        summary_tail(None, [])
         return 1
 
     if total_mismatch:
