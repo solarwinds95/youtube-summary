@@ -361,6 +361,14 @@ def main(argv: list[str]) -> int:
 
     print(f"inventory {len(baseline)} 條 / 現在收集 {len(current)} 條", file=sys.stderr)
 
+    declared: set[str] = set()
+    if args.accept_removals:
+        try:
+            declared = parse_removals(args.accept_removals)
+        except OSError as e:
+            print(f"🛑 無法讀取 --accept-removals 檔案：{e}", file=sys.stderr)
+            return 2
+
     if added_full:
         print(f"\n🛑 新增 {len(added_full)} 條（inventory 未同步）：", file=sys.stderr)
         for a in added_full[:20]:
@@ -375,14 +383,6 @@ def main(argv: list[str]) -> int:
         print(f"\n🛑 案例層消失 {len(missing_full)} 條：", file=sys.stderr)
         for m in missing_full:
             print(f"  - {m}", file=sys.stderr)
-        declared: set[str] = set()
-        if args.accept_removals:
-            try:
-                declared = parse_removals(args.accept_removals)
-            except OSError as e:
-                print(f"🛑 無法讀取 --accept-removals 檔案：{e}", file=sys.stderr)
-                summary_tail(None, missing_full)
-                return 2
 
         undescribed = [m for m in missing_full if m not in declared]
         stale = sorted(declared - set(missing_full))
@@ -407,7 +407,33 @@ def main(argv: list[str]) -> int:
         print(f"\n✅ 已接受 {len(missing_full)} 條移除（全部已宣告）", file=sys.stderr)
 
     if added_full:
-        summary_tail(None, [])
+        print(f"\nℹ 新增 {len(added_full)} 條（base 沒有，屬正常）：", file=sys.stderr)
+        for a in added_full[:10]:
+            print(f"  + {a}", file=sys.stderr)
+        if len(added_full) > 10:
+            print(f"  …（共 {len(added_full)} 條）", file=sys.stderr)
+
+    # 工作區 inventory 必須與現在收集完全一致（新增與移除都算）。
+    # 這是「新增也要登記」的防線：base 比對看不到新增，這裡看得到。
+    if not INVENTORY.exists():
+        print(f"🛑 找不到工作區 inventory：{INVENTORY}", file=sys.stderr)
+        summary_tail(None, missing_full if "missing_full" in locals() else [])
+        return 2
+    # 工作區 inventory 必須與現在收集一致，但「已宣告的移除」不算不一致。
+    # （宣告後還沒跑 --update 是合法過渡狀態）
+    ws_inv = set(INVENTORY.read_text(encoding="utf-8").splitlines())
+    ws_missing = sorted((ws_inv - current) - declared)
+    ws_extra = sorted(current - ws_inv)
+    if ws_missing or ws_extra:
+        if ws_missing:
+            print(f"\n🛑 工作區 inventory 有 {len(ws_missing)} 條，現在收集沒有：", file=sys.stderr)
+            for m in ws_missing[:10]:
+                print(f"  - {m}", file=sys.stderr)
+        if ws_extra:
+            print(f"\n🛑 現在收集有 {len(ws_extra)} 條，工作區 inventory 沒有（跑 --update）：", file=sys.stderr)
+            for e in ws_extra[:10]:
+                print(f"  + {e}", file=sys.stderr)
+        summary_tail(None, ws_missing if "ws_missing" in locals() else [])
         return 1
 
     if total_mismatch:
