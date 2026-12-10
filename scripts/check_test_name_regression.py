@@ -39,7 +39,7 @@ inventory 是凍結後隨 commit 提交，讓審查者能看到這次改動涉�
     # 檢查（ci-local / CI）
     .venv/bin/python scripts/check_test_name_regression.py
 
-    # 帶總數閘門（ci-local / CI）
+    # 總數閘門（手動用；ci-local 與 CI 不帶）
     .venv/bin/python scripts/check_test_name_regression.py --expect-total 882
 
     # 接受測試移除（每行一個 Removes-Test: <path>::<name>）
@@ -48,11 +48,7 @@ inventory 是凍結後隨 commit 提交，讓審查者能看到這次改動涉�
 
 ## 已知的操作陷阱
 
-`--expect-total` 的數字在 `ci-local.sh` 與 `ci.yml` 各寫一份（882）。
-合法新增測試時要同時做兩件事：`--update` 重建 inventory，以及改這兩處的 882。
-**只做 `--update` 不會失敗**（新增不擋），所以漏改 882 會在下一次檢查時才炸，
-而且訊息只說「收集數 X，spec 說 882」——不會告訴你「你可能只是忘了更新 882」。
-這是有意的取捨：寧可吵，不要靜默漂移。
+`--expect-total` 只在 `--update` 路徑擋寫入（`:226–230`）；ci-local 與 CI 不帶它。
 
 ## 判準
 
@@ -129,6 +125,19 @@ def read_baseline(rev: str) -> tuple[set[str], str]:
     return set(r.stdout.splitlines()), ""
 
 
+def read_inventory_file(path: str) -> tuple[set[str], str]:
+    """讀檔案型基線（--base-inventory），切行用 splitlines()。"""
+    try:
+        text = Path(path).read_text(encoding="utf-8")
+    except OSError as e:
+        return set(), f"無法讀取基線檔案 {path}：{e}"
+    lines = text.splitlines()
+    if not lines:
+        return set(), "基線檔案是空的（0 條）——這不是「所有測試都是新增」，是基線損毀。"
+    return set(lines), ""
+
+
+
 def resolve_base(arg_base: str | None) -> str:
     """優序：--base > GATE_BASE > origin/master。都沒有回空字串。"""
     if arg_base:
@@ -146,8 +155,13 @@ def func_id(node_id: str) -> str:
     return node_id.split("[")[0]
 
 
-def summary_tail(total_mismatch_msg: str | None, missing: list[str]) -> None:
-    """把結論放在最後，讓 ci-local 的 tail -20 一定看得到。"""
+def summary_tail(total_mismatch_msg: str | None, missing: list[str],
+                 conclusion: str | None = None) -> None:
+    """把結論放在最後，讓 ci-local 的 tail -20 一定看得到。
+
+    只有 rc=0 的正常路徑印「沒有測試消失」；錯誤路徑須傳 conclusion，
+    不得以「沒有測試消失」蓋掉真正的失敗原因（規格 A3）。
+    """
     print("\n──── 結論 ────", file=sys.stderr)
     if total_mismatch_msg:
         print(total_mismatch_msg, file=sys.stderr)
@@ -157,6 +171,8 @@ def summary_tail(total_mismatch_msg: str | None, missing: list[str]) -> None:
             print(f"  - {m}", file=sys.stderr)
         if len(missing) > 10:
             print(f"  …還有 {len(missing) - 10} 條", file=sys.stderr)
+    elif conclusion:
+        print(conclusion, file=sys.stderr)
     else:
         print("沒有測試消失", file=sys.stderr)
 
@@ -190,24 +206,32 @@ def main(argv: list[str]) -> int:
                     help="從無到有建立 inventory（僅在缺檔時使用）")
     ap.add_argument("--base", metavar="<rev>",
                     help="基線來源的 git rev（預設 GATE_BASE，再退到 origin/master）")
+    ap.add_argument("--base-inventory", metavar="<path>",
+                    help="基線 inventory 檔路徑（優先於 --base / GATE_BASE / origin/master，僅限檢查模式）")
     ap.add_argument("--accept-removals", metavar="<file>",
                     help="宣告移除的測試清單檔")
     ap.add_argument("--expect-total", type=int, metavar="<N>",
                     help="預期收集的測試總數，不符則 rc=1")
     args = ap.parse_args(argv[1:])
 
+    if args.base_inventory and (args.update or args.init):
+        print("🛑 --base-inventory 只用於檢查模式，不可與 --update / --init 併用。",
+              file=sys.stderr)
+        summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
+        return 2
+
     ids, err = collect()
     if err.strip() and not ids:
         print("pytest 收集失敗，stderr 原文：", file=sys.stderr)
         print(err, file=sys.stderr)
-        summary_tail(None, [])
+        summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
         return 2
 
     current = set(ids)  # 全 id，含 [..]
     if not current:
         print("收集到 0 條測試 —— 這本身就是要報告的異常。", file=sys.stderr)
         print(err or "(無 stderr)", file=sys.stderr)
-        summary_tail(None, [])
+        summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
         return 2
 
     # --expect-total 閘門（A5）。
@@ -274,7 +298,7 @@ def main(argv: list[str]) -> int:
                 print(f"宣告了實際沒消失的 {len(extra)} 條：", file=sys.stderr)
                 for e in sorted(extra):
                     print(f"  + {e}", file=sys.stderr)
-                summary_tail(None, [])
+                summary_tail(None, [], "結論：未通過（rc=1，見上方原因）")
                 return 1
             if short:
                 print(f"消失的 {len(short)} 條未在 --accept-removals 宣告：", file=sys.stderr)
@@ -326,30 +350,39 @@ def main(argv: list[str]) -> int:
         print("  - 第一次建立：明確跑 --init（會寫入當前收集結果）", file=sys.stderr)
         print("  - 被刪掉了：git checkout HEAD -- tests/inventory.txt", file=sys.stderr)
         print("", file=sys.stderr)
-        summary_tail(None, [])
+        summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
         return 2
 
-    base_rev = resolve_base(args.base)
-    if not base_rev:
-        print("🛑 找不到基線來源：沒有 --base、沒有 GATE_BASE、也沒有 origin/master。",
-              file=sys.stderr)
-        print("   修法：設 --base <rev> 或 GATE_BASE=<rev>，或 git fetch origin",
-              file=sys.stderr)
-        summary_tail(None, [])
-        return 2
+    if args.base_inventory:
+        # 規格 A1：--base-inventory 優先於 --base / GATE_BASE / origin/master，
+        # 且不呼叫 resolve_base()（規格 B5：候選的 git 不參與基線解析）。
+        baseline, base_err = read_inventory_file(args.base_inventory)
+        if base_err:
+            print(f"🛑 {base_err}", file=sys.stderr)
+            summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
+            return 2
+    else:
+        base_rev = resolve_base(args.base)
+        if not base_rev:
+            print("🛑 找不到基線來源：沒有 --base、沒有 GATE_BASE、也沒有 origin/master。",
+                  file=sys.stderr)
+            print("   修法：設 --base <rev> 或 GATE_BASE=<rev>，或 git fetch origin",
+                  file=sys.stderr)
+            summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
+            return 2
 
-    baseline, base_err = read_baseline(base_rev)
-    if base_err:
-        print(f"🛑 {base_err}", file=sys.stderr)
-        summary_tail(None, [])
-        return 2
+        baseline, base_err = read_baseline(base_rev)
+        if base_err:
+            print(f"🛑 {base_err}", file=sys.stderr)
+            summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
+            return 2
 
-    if not baseline:
-        print("🛑 inventory 是空的（0 條）——這不是「所有測試都是新增」，是基線損毀。",
-              file=sys.stderr)
-        print("   修法：git show HEAD:tests/inventory.txt > tests/inventory.txt", file=sys.stderr)
-        print("   或（確定要重建）rm tests/inventory.txt 後跑 --update。", file=sys.stderr)
-        return 2
+        if not baseline:
+            print("🛑 inventory 是空的（0 條）——這不是「所有測試都是新增」，是基線損毀。",
+                  file=sys.stderr)
+            print("   修法：git show HEAD:tests/inventory.txt > tests/inventory.txt", file=sys.stderr)
+            print("   或（確定要重建）rm tests/inventory.txt 後跑 --update。", file=sys.stderr)
+            return 2
 
     # A3: 兩層比對
     baseline_funcs = {func_id(i) for i in baseline}

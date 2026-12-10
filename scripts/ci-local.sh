@@ -73,6 +73,19 @@ fi
 mkdir -p "$OUT_DIR"
 
 WORK_BASE="${TMPDIR:-/tmp}/ci-local-$REPO_NAME-$$"
+
+# 規格 B1：於主 repo 內抽 inventory 基線（cwd = $REPO_ROOT，已於 :43 cd 進來）
+mkdir -p "$WORK_BASE"
+INV_REF="${GATE_BASE_REF:-origin/master}"
+INV_SHA="$(git rev-parse --verify -q "$INV_REF^{commit}" 2>/dev/null)"
+if [ -n "$INV_SHA" ] && git show "$INV_SHA:tests/inventory.txt" > "$WORK_BASE/base-inventory.txt" 2>/dev/null; then
+  BASE_INV_FILE="$WORK_BASE/base-inventory.txt"
+  echo "inventory 基線：$INV_REF @ ${INV_SHA:0:7}"
+else
+  BASE_INV_FILE=""
+  echo "inventory 基線：無"
+fi
+
 cleanup() {
   if [ "${STATUS:-0}" -ne 0 ]; then dump_logs; fi
   [ -n "${KEEP_WORK:-}" ] || rm -rf "$WORK_BASE";
@@ -154,11 +167,15 @@ run_checks() {
     out+="$label|pytest|FAIL"$'\n'
   fi
 
-  # 測試庫存：抓「def 行被吃掉 / 整條測試消失」。
-  # 這種情況 pytest 全綠（測試變少不會失敗），所以必須單獨比對凍結的 inventory。
-  if .venv/bin/python scripts/check_test_name_regression.py --expect-total 882 >"$WORK_BASE/inventory-$label.log" 2>&1; then
-    out+="$label|inventory|PASS"$'\n'
+  # 規格 B2：兩分支，無 SKIP。--base-inventory 僅傳檔案基線，不帶 --base / --expect-total。
+  if [ -n "$BASE_INV_FILE" ]; then
+    if .venv/bin/python scripts/check_test_name_regression.py --base-inventory "$BASE_INV_FILE" >"$WORK_BASE/inventory-$label.log" 2>&1; then
+      out+="$label|inventory|PASS"$'\n'
+    else
+      out+="$label|inventory|FAIL"$'\n'
+    fi
   else
+    echo "✗ 無基線可用：origin/master 不存在，或 GATE_BASE_REF 指向不存在的 ref。請 git fetch origin，或設 GATE_BASE_REF" >&2
     out+="$label|inventory|FAIL"$'\n'
   fi
 
