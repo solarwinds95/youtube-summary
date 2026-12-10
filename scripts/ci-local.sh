@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# ci-local.sh — 用 CI 的條件在本機跑完 ci.yml 的四個步驟
+# ci-local.sh — 用 CI 的條件在本機跑完 ci.yml 的五個步驟
 #
-# 驗證範圍：Python 依賴閉包（從 manifest 安裝）+ lint/typecheck/test/build。
+# 驗證範圍：Python 依賴閉包（從 manifest 安裝）+ lint/typecheck/test/inventory/build。
 # 不涵蓋：系統工具（ffmpeg/poppler/opencc/yt-dlp）的安裝與版本差異。
 # 這些由 .github/workflows/ci.yml 的 System dependencies 步驟處理，
 # 本腳本只檢查它們存在，不檢查版本。
@@ -83,7 +83,7 @@ dump_logs() {
   local log_dir="$OUT_DIR/ci-local-logs-$HEAD_SHA-$MODE"
   mkdir -p "$log_dir" || return 0
   local copied=0 f pattern
-  for pattern in install-*.log ruff-*.log mypy-*.log pytest-*.log build-*.log; do
+  for pattern in install-*.log ruff-*.log mypy-*.log pytest-*.log build-*.log inventory-*.log; do
     for f in "$WORK_BASE"/$pattern; do
       [ -e "$f" ] || continue
       cp "$f" "$log_dir/" 2>/dev/null || continue
@@ -152,6 +152,14 @@ run_checks() {
     out+="$label|pytest|PASS"$'\n'
   else
     out+="$label|pytest|FAIL"$'\n'
+  fi
+
+  # 測試庫存：抓「def 行被吃掉 / 整條測試消失」。
+  # 這種情況 pytest 全綠（測試變少不會失敗），所以必須單獨比對凍結的 inventory。
+  if .venv/bin/python scripts/check_test_name_regression.py --expect-total 882 >"$WORK_BASE/inventory-$label.log" 2>&1; then
+    out+="$label|inventory|PASS"$'\n'
+  else
+    out+="$label|inventory|FAIL"$'\n'
   fi
 
   if .venv/bin/pip wheel . --no-deps -w dist >"$WORK_BASE/build-$label.log" 2>&1; then

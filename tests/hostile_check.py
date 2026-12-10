@@ -1,7 +1,7 @@
 """攻擊性邊界測試：故意餵異常輸入"""
 import sys, os
-D = "/Volumes/Mini_4TB/ai_workspace/youtube_summary/yt_summary"
-sys.path.insert(0, os.path.join(D, "src"))
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "src"))
 from youtube_summary.vtt import parse_vtt, pick_source
 
 ok = 0; bad = []
@@ -68,6 +68,8 @@ t("缺 end 時間要報錯", no_end)
 
 print(f"PASS {ok}/{ok+len(bad)}")
 for b in bad: print(f"FAIL: {b}")
+# 注意（2026-12-10 Haiku 盲審發現）：這行在模組層結束行程，底下 S1–S5 永不執行。
+# HEAD 版本即如此，非本輪引入。要修必須把 sys.exit 移進 __main__，屬獨立工單。
 sys.exit(1 if bad else 0)
 # Fetch layer hostile tests (S1-S5)
 from youtube_summary.fetch import _check_url_hostname

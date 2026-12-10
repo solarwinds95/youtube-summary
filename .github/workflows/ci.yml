@@ -65,6 +65,8 @@ jobs:
       #                  Those three tests stay meaningful locally.
       - name: Test
         run: pytest -q -m "not local_env and not integration"
+      - name: Test inventory (no silently removed tests)
+        run: python scripts/check_test_name_regression.py --expect-total 882
 
       # Prove the package actually assembles. A module can import in the test
       # environment and still fail to build if packaging metadata is wrong.
