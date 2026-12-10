@@ -5,11 +5,11 @@ on:
   push:
     branches: [master]
 
-# Cancel a superseded run on the same ref: pushing twice should not queue two
-# full runs.
+# Cancel a superseded run on the same ref, except master: every master push is its own
+# group so a second run never replaces an in-flight one.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.ref }}${{ github.ref == 'refs/heads/master' && format('-{0}', github.run_id) || '' }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
 jobs:
   check:
@@ -18,6 +18,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-python@v5
         with:
@@ -66,7 +68,9 @@ jobs:
       - name: Test
         run: pytest -q -m "not local_env and not integration"
       - name: Test inventory (no silently removed tests)
-        run: python scripts/check_test_name_regression.py --expect-total 882
+        env:
+          GATE_BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || (github.event.before != '0000000000000000000000000000000000000000' && github.event.before || '') }}
+        run: python scripts/check_test_name_regression.py
 
       # Prove the package actually assembles. A module can import in the test
       # environment and still fail to build if packaging metadata is wrong.
