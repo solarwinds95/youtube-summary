@@ -1,87 +1,93 @@
 #!/bin/sh
-# commit-msg hook — 主代理不得直接改 src/ 或 tests/
+# commit-msg — candidate v3 (H21, 2026-12-09). $1 = COMMIT_EDITMSG
+# 判定與威脅模型見 scripts/guard/GUARDRAIL-DESIGN.md。任一判定失敗即 exit 1（fail-closed）。
 #
-# 三條分支（2026-12-09 使用者定案，本地優先）：
-#   staged 含 src/ 或 tests/ 時：
-#     [main-authorized-by-user] → 必須有 Delegated-By: <uuid>，否則擋
-#     [external-contributor]    → 放行（外部貢獻者明確聲明）
-#     都沒有                     → 擋，訊息教兩種標記
+# 何時驗（MODE）：
+#   normal  暫存區有 src/ 或 tests/ 變更（對 HEAD）
+#   amend   暫存區與 HEAD 同 tree，且 HEAD 自己的變更含 src/ 或 tests/（amend 改寫訊息）
+#   none    其餘：不需要 trailer；仍寫 marker（validated=0）以維持 docs-only amend
 #
-# 為什麼不用 git config user.name 判斷身分：
-#   user.name 是「提交者自我聲稱」，任何 clone 的人都能設成同一個字串。
-#   它從來不是身分驗證，只是字串。所以我們不判斷「誰」，
-#   只判斷「有沒有留下該留的證據」。
+# 驗的內容（MODE 為 normal 或 amend）：
+#   1. 恰好一個 Delegated-By: <run_id>，為 Gateway 記錄中已成功結束的 subagent run（D2：不看 [main-authorized-by-user]）
+#   2. 恰好一個 Reviewed-Tree: <tree>，等於 git write-tree，且審查紀錄最新一筆為 PASS、審查者≠實作者（D3）
+#   3. 測試消失必須逐條 Removes-Test 宣告（check_test_removal.py）
+#   D1：不再有 [external-contributor] 放行。
 #
-# 為什麼本地優先、不管外部辨識：
-#   本地能真正驗證的只有兩件事 —— staged 的檔案（git 自己算的）、
-#   message 的內容（字串比對）。提交者是誰、有沒有用 --no-verify，
-#   本地都驗不了。所以做到這兩件，其餘交給 CI。
-set -uo pipefail
+# marker（$GIT_COMMON_DIR/openclaw-commit-in-progress）只在上述判定全部通過後才寫入，
+# 內容：ts / head / tree / validated。reference-transaction 只用它判斷 amend。
+set -u
 
-MSG_FILE="${1:?commit message file required}"
+MSG="${1:?commit message file required}"
+GD=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "🛑 commit-msg: 無法定位 git 目錄（fail-closed）" >&2; exit 1; }
+TOP=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "🛑 commit-msg: 無法定位工作樹（fail-closed）" >&2; exit 1; }
+MARK="$GD/openclaw-commit-in-progress"
+REVIEWS="$GD/openclaw-reviews.jsonl"
+UUID_RE='^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'
+NIL=00000000-0000-0000-0000-000000000000
 
-STAGED="$(git diff --cached --name-only 2>/dev/null | grep -E '^(src|tests)/' || true)"
-[ -z "$STAGED" ] && exit 0
+fail() { echo "🛑 $*" >&2; exit 1; }
 
-if grep -q '\[external-contributor\]' "$MSG_FILE"; then
-  # 外部貢獻者：明確聲明即放行。我們的授權規則只對自己的 agent 有意義。
-  exit 0
+# 查證 run：Gateway 記錄中必須有此 runId、sessionKey 為 subagent、且已 succeeded 結束。
+# 不以環境變數判斷身分（OPENCLAW_SUBAGENT_EXEC 可自行設定，不是證據）。
+verify_run() {   # $1=run_id  $2=角色
+  command -v openclaw >/dev/null 2>&1 || fail "找不到 openclaw，無法查證 $2（fail-closed）"
+  out=$(openclaw audit --run "$1" --kind agent_run --json --limit 50 2>/dev/null) \
+    || fail "openclaw audit 失敗，無法查證 $2（fail-closed）"
+  printf '%s' "$out" | python3 -c '
+import json, re, sys
+run = sys.argv[1]
+ev = json.load(sys.stdin).get("events", [])
+mine = [e for e in ev if e.get("runId") == run and re.match(r"agent:[^:]+:subagent:", e.get("sessionKey", ""))]
+sys.exit(0 if any(e.get("action") == "agent.run.finished" and e.get("status") == "succeeded" for e in mine) else 1)
+' "$1" || fail "$2=$1 不是 Gateway 記錄中已成功結束的 subagent run"
+}
+
+CHANGED=$(git diff --cached --no-renames --name-only -z | tr '\0' '\n' | grep -E '^(src|tests)/' || true)
+MODE=none
+if [ -n "$CHANGED" ]; then
+  MODE=normal
+elif [ "$(git write-tree 2>/dev/null)" = "$(git rev-parse -q --verify 'HEAD^{tree}' 2>/dev/null)" ]; then
+  HC=$(git diff-tree -r --no-commit-id --no-renames --name-only --root -z HEAD 2>/dev/null \
+       | tr '\0' '\n' | grep -E '^(src|tests)/' || true)
+  [ -n "$HC" ] && MODE=amend
 fi
 
-if ! grep -q '\[main-authorized-by-user\]' "$MSG_FILE"; then
-  {
-    echo ""
-    echo "🛑 這個 commit 改了 src/ 或 tests/"
-    echo ""
-    echo "需要在 commit message 加以下其中一個標記："
-    echo ""
-    echo "  [main-authorized-by-user]   本專案主代理的 commit（還需 Delegated-By）"
-    echo "  [external-contributor]      外部貢獻者的 commit"
-    echo ""
-    echo "改動的檔案："
-    printf '%s\n' "$STAGED" | sed 's/^/     /'
-    echo ""
-  } >&2
-  exit 1
+VALIDATED=0
+if [ "$MODE" != none ]; then
+  TR=$(git interpret-trailers --parse "$MSG") || fail "無法解析 commit message trailer（fail-closed）"
+
+  # 1. Delegated-By（實作者）
+  N=$(printf '%s\n' "$TR" | grep -ci '^Delegated-By:' || true)
+  [ "$N" -eq 1 ] || fail "需要且只能有一個 Delegated-By trailer（目前 $N 個）"
+  RUN=$(printf '%s\n' "$TR" | sed -n 's/^[Dd]elegated-[Bb]y:[[:space:]]*//p')
+  printf '%s' "$RUN" | grep -Eq "$UUID_RE" || fail "Delegated-By 格式錯誤：$RUN"
+  [ "$RUN" = "$NIL" ] && fail "Delegated-By 不可為 nil UUID"
+  verify_run "$RUN" "Delegated-By"
+
+  # 2. Reviewed-Tree（D3）：trailer 必須等於現在索引的 tree，且有通過的審查紀錄
+  N=$(printf '%s\n' "$TR" | grep -ci '^Reviewed-Tree:' || true)
+  [ "$N" -eq 1 ] || fail "需要且只能有一個 Reviewed-Tree trailer（目前 $N 個）"
+  RT=$(printf '%s\n' "$TR" | sed -n 's/^[Rr]eviewed-[Tt]ree:[[:space:]]*//p')
+  TREE=$(git write-tree 2>/dev/null) || fail "git write-tree 失敗（fail-closed）"
+  [ "$RT" = "$TREE" ] || fail "Reviewed-Tree=$RT 與目前內容 tree=$TREE 不符：審查後內容被改過，或尚未審查。請重新審查，不可改寫 trailer 湊數。"
+  REVIEWER=$(python3 "$TOP/scripts/check_review_record.py" "$REVIEWS" "$TREE" "$RUN") \
+    || fail "tree $TREE 沒有授權此實作者提交的審查紀錄（見上方原因）"
+  verify_run "$REVIEWER" "審查者（reviewer_run）"
+
+  # 3. 測試消失必須逐條宣告（amend 時以「被改寫的 HEAD」為 head，基準為其父）
+  if [ "$MODE" = amend ]; then
+    python3 "$TOP/scripts/check_test_removal.py" --amend "$MSG" HEAD || fail "測試消失未宣告（見上方清單）"
+  else
+    python3 "$TOP/scripts/check_test_removal.py" "$MSG" || fail "測試消失未宣告（見上方清單）"
+  fi
+
+  VALIDATED=1
 fi
 
-# 先抓整段值（不限字元集），再驗格式。若限定 [0-9a-fA-F-]，
-# `Delegated-By: not-uuid` 會抓不到、誤報成「缺少」而不是「格式錯誤」——
-# 兩種錯誤的修法完全不同，訊息必須分開（2026-12-09 實測）。
-DELEGATED="$(grep -Eo 'Delegated-By:[[:space:]]*[^[:space:]]+' "$MSG_FILE" | head -1 || true)"
-if [ -z "$DELEGATED" ]; then
-  {
-    echo ""
-    echo "🛑 主代理 commit 還需要 Delegated-By"
-    echo ""
-    echo "為什麼：[main-authorized-by-user] 只表示「主代理親自 commit」，"
-    echo "        不表示「主代理可自己實作」。實作必須派工，run_id 即證據。"
-    echo ""
-    echo "正確做法："
-    echo "  1. 寫任務書到 .scratch/<slug>/issues/NN-*.md"
-    echo "  2. 派 subagent 實作（sessions_spawn），取得 run_id"
-    echo "  3. 自己驗收，通過後 commit 並加："
-    echo "       [main-authorized-by-user]"
-    echo "       Delegated-By: <run_id>"
-    echo ""
-    echo "改動的檔案："
-    printf '%s\n' "$STAGED" | sed 's/^/     /'
-    echo ""
-  } >&2
-  exit 1
-fi
-
-RUN_ID="${DELEGATED##*:}"
-RUN_ID="${RUN_ID// /}"
-if ! printf '%s' "$RUN_ID" | grep -Eq '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$'; then
-  {
-    echo ""
-    echo "🛑 Delegated-By 的 run_id 格式錯誤"
-    echo "   收到: $RUN_ID"
-    echo "   要求: UUID（xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx）"
-    echo ""
-  } >&2
-  exit 1
-fi
-
+# 全部通過才寫 marker；失敗的 commit 不留下任何 marker
+HEADSHA=$(git rev-parse -q --verify HEAD 2>/dev/null || echo ROOT)
+TREE_NOW=$(git write-tree 2>/dev/null) || fail "git write-tree 失敗（fail-closed）"
+TMP="$MARK.tmp.$$"
+printf 'ts=%s\nhead=%s\ntree=%s\nvalidated=%s\n' "$(date +%s)" "$HEADSHA" "$TREE_NOW" "$VALIDATED" > "$TMP" \
+  && mv -f "$TMP" "$MARK" || { rm -f "$TMP"; fail "無法寫入 marker（fail-closed）"; }
 exit 0
