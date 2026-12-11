@@ -159,7 +159,7 @@ def summary_tail(total_mismatch_msg: str | None, missing: list[str],
                  conclusion: str | None = None) -> None:
     """把結論放在最後，讓 ci-local 的 tail -20 一定看得到。
 
-    只有 rc=0 的正常路徑印「沒有測試消失」；錯誤路徑須傳 conclusion，
+    成功路徑（rc=0）印「✅ 沒有測試消失」；錯誤路徑（rc≠0）須傳 conclusion，
     不得以「沒有測試消失」蓋掉真正的失敗原因（規格 A3）。
     """
     print("\n──── 結論 ────", file=sys.stderr)
@@ -171,10 +171,8 @@ def summary_tail(total_mismatch_msg: str | None, missing: list[str],
             print(f"  - {m}", file=sys.stderr)
         if len(missing) > 10:
             print(f"  …還有 {len(missing) - 10} 條", file=sys.stderr)
-    elif conclusion:
+    if conclusion:
         print(conclusion, file=sys.stderr)
-    else:
-        print("沒有測試消失", file=sys.stderr)
 
 
 def parse_removals(path: str) -> set[str]:
@@ -245,12 +243,18 @@ def main(argv: list[str]) -> int:
     if args.update:
         removals = set()
         if args.accept_removals:
-            removals = parse_removals(args.accept_removals)
+            try:
+                removals = parse_removals(args.accept_removals)
+            except OSError as e:
+                print(f"🛑 無法讀取 --accept-removals 檔案：{e}", file=sys.stderr)
+                summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
+                sys.exit(2)
 
         if total_mismatch:
             print("收集數與 --expect-total 不符時不可 --update（先把總數弄清楚）。",
                   file=sys.stderr)
-            summary_tail(f"收集數 {len(current)}，spec 說 {args.expect_total}", [])
+            summary_tail(f"收集數 {len(current)}，spec 說 {args.expect_total}", [],
+                         "結論：未通過（rc=1，見上方原因）")
             return 1
 
         if not INVENTORY.exists():
@@ -266,12 +270,13 @@ def main(argv: list[str]) -> int:
                 print("為什麼不自動建立：若 --update 能從無到有建立，", file=sys.stderr)
                 print("只要 `mv` 掉 inventory 再跑 --update，任何被刪的測試都會被當成新基線。",
                       file=sys.stderr)
+                summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
                 return 2
             # --init：明確建立
             INVENTORY.parent.mkdir(parents=True, exist_ok=True)
             INVENTORY.write_text("\n".join(sorted(current)) + "\n", encoding="utf-8")
             print(f"inventory 已建立：{INVENTORY}（{len(current)} 條）", file=sys.stderr)
-            summary_tail(None, [])
+            summary_tail(None, [], "✅ 沒有測試消失")
             return 0
 
         baseline = set(INVENTORY.read_text(encoding="utf-8").splitlines())
@@ -280,6 +285,7 @@ def main(argv: list[str]) -> int:
                   file=sys.stderr)
             print("   修法：git show HEAD:tests/inventory.txt > tests/inventory.txt", file=sys.stderr)
             print("   或（確定要重建）rm tests/inventory.txt 後跑 --update。", file=sys.stderr)
+            summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
             return 2
 
         # A3: 兩層比對
@@ -304,7 +310,7 @@ def main(argv: list[str]) -> int:
                 print(f"消失的 {len(short)} 條未在 --accept-removals 宣告：", file=sys.stderr)
                 for s in sorted(short):
                     print(f"  - {s}", file=sys.stderr)
-                summary_tail(None, sorted(short))
+                summary_tail(None, sorted(short), "結論：未通過（rc=1，見上方原因）")
                 return 1
 
         if missing_full and not args.accept_removals:
@@ -318,7 +324,7 @@ def main(argv: list[str]) -> int:
             print("", file=sys.stderr)
             print("消失的測試必須逐條宣告：寫一份清單（每行一條 `Removes-Test: <path>::<name>`），"
                   "用 `--accept-removals <該檔>` 傳入。", file=sys.stderr)
-            summary_tail(None, missing_full)
+            summary_tail(None, missing_full, "結論：未通過（rc=1，見上方原因）")
             return 1
 
         if added_full:
@@ -333,7 +339,7 @@ def main(argv: list[str]) -> int:
 
         INVENTORY.write_text("\n".join(sorted(current)) + "\n", encoding="utf-8")
         print(f"inventory 已更新：{INVENTORY}（{len(current)} 條）", file=sys.stderr)
-        summary_tail(None, [])
+        summary_tail(None, [], "✅ 沒有測試消失")
         return 0
 
     if not INVENTORY.exists():
@@ -342,7 +348,7 @@ def main(argv: list[str]) -> int:
             INVENTORY.parent.mkdir(parents=True, exist_ok=True)
             INVENTORY.write_text("\n".join(sorted(current)) + "\n", encoding="utf-8")
             print(f"inventory 已建立：{INVENTORY}（{len(current)} 條）", file=sys.stderr)
-            summary_tail(None, [])
+            summary_tail(None, [], "✅ 沒有測試消失")
             return 0
         print("🛑 inventory 不存在（tests/inventory.txt）", file=sys.stderr)
         print("", file=sys.stderr)
@@ -382,6 +388,7 @@ def main(argv: list[str]) -> int:
                   file=sys.stderr)
             print("   修法：git show HEAD:tests/inventory.txt > tests/inventory.txt", file=sys.stderr)
             print("   或（確定要重建）rm tests/inventory.txt 後跑 --update。", file=sys.stderr)
+            summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
             return 2
 
     # A3: 兩層比對
@@ -400,6 +407,7 @@ def main(argv: list[str]) -> int:
             declared = parse_removals(args.accept_removals)
         except OSError as e:
             print(f"🛑 無法讀取 --accept-removals 檔案：{e}", file=sys.stderr)
+            summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
             return 2
 
     if added_full:
@@ -424,7 +432,7 @@ def main(argv: list[str]) -> int:
             print(f"\n🛑 宣告了實際沒消失的 {len(stale)} 條：", file=sys.stderr)
             for s in stale:
                 print(f"  + {s}", file=sys.stderr)
-            summary_tail(None, missing_full)
+            summary_tail(None, missing_full, "結論：未通過（rc=1，見上方原因）")
             return 1
 
         if undescribed:
@@ -434,7 +442,7 @@ def main(argv: list[str]) -> int:
             print("", file=sys.stderr)
             print("這是「def 行被吃掉」或「整條測試被刪」的信號。", file=sys.stderr)
             print("若是刻意刪除，寫一份 --accept-removals 清單逐條宣告。", file=sys.stderr)
-            summary_tail(None, undescribed)
+            summary_tail(None, undescribed, "結論：未通過（rc=1，見上方原因）")
             return 1
 
         print(f"\n✅ 已接受 {len(missing_full)} 條移除（全部已宣告）", file=sys.stderr)
@@ -450,7 +458,7 @@ def main(argv: list[str]) -> int:
     # 這是「新增也要登記」的防線：base 比對看不到新增，這裡看得到。
     if not INVENTORY.exists():
         print(f"🛑 找不到工作區 inventory：{INVENTORY}", file=sys.stderr)
-        summary_tail(None, missing_full if "missing_full" in locals() else [])
+        summary_tail(None, [], "結論：未通過（rc=2，見上方原因）")
         return 2
     # 工作區 inventory 必須與現在收集一致，但「已宣告的移除」不算不一致。
     # （宣告後還沒跑 --update 是合法過渡狀態）
@@ -466,15 +474,16 @@ def main(argv: list[str]) -> int:
             print(f"\n🛑 現在收集有 {len(ws_extra)} 條，工作區 inventory 沒有（跑 --update）：", file=sys.stderr)
             for e in ws_extra[:10]:
                 print(f"  + {e}", file=sys.stderr)
-        summary_tail(None, ws_missing if "ws_missing" in locals() else [])
+        summary_tail(None, [], "結論：未通過（rc=1，見上方原因）")
         return 1
 
     if total_mismatch:
-        summary_tail(f"收集數 {len(current)}，spec 說 {args.expect_total}", missing_full)
+        summary_tail(f"收集數 {len(current)}，spec 說 {args.expect_total}", missing_full,
+                     "結論：未通過（rc=1，見上方原因）")
         return 1
 
-    print("\n✅ 沒有測試消失", file=sys.stderr)
-    summary_tail(None, [])
+    # 成功路徑：只用 summary_tail 印一次 "✅ 沒有測試消失"
+    summary_tail(None, [], "✅ 沒有測試消失")
     return 0
 
 
