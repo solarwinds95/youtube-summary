@@ -18,6 +18,12 @@ tests/guard/test_gateway_attribution.py::test_single_active_pair_passes
 tests/guard/test_gateway_attribution.py::test_verify_agent_run_passes
 tests/guard/test_gateway_attribution.py::test_verify_agent_run_requires_finished_succeeded
 tests/guard/test_gateway_attribution.py::test_zero_events_retries_then_fails
+tests/guard/test_hook_leaves.py::test_amend_mode_uses_parent_as_base
+tests/guard/test_hook_leaves.py::test_interpret_trailers_failure_refused
+tests/guard/test_hook_leaves.py::test_stale_declaration_refused
+tests/guard/test_hook_leaves.py::test_test_removal_declared_passes
+tests/guard/test_hook_leaves.py::test_test_removal_undeclared_refused
+tests/guard/test_hook_leaves.py::test_write_tree_failure_refused
 tests/guard/test_record_decision.py::test_run_info_multi_sessionkey_refused_guards_M4
 tests/guard/test_record_decision.py::test_same_session_refused
 tests/guard/test_record_decision.py::test_self_review_first_check_independent_guards_M1
