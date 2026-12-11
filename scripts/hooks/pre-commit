@@ -1,26 +1,17 @@
 #!/bin/sh
-# Fast gates before a commit lands. Runs only what is cheap enough that no one
-# will be tempted to use --no-verify:
-#   ruff  (seconds)  undefined names, duplicate defs, dead imports
-#   mypy  (seconds)  signature and type-contract mismatches between modules
-# The test suite is NOT here: it takes ~65s, which is too slow for every commit.
-# Run it explicitly before pushing. CI (or a deliberate `pytest` run) covers it.
-#
-# Added 2026-11-28 after a 13-round review accumulated 64 blockers that ruff and
-# mypy would have caught mechanically: several were "renamed the thing, missed a
-# caller" and "list[Path] vs list[Path | None]".
-#
-# 2026-12-01: fail-open removed. Previously a missing venv or a missing
-# ci_preflight.sh made this hook exit 0 -- the commit went through with no gates
-# at all and said nothing. A gate that cannot run must say so and refuse, not
-# quietly wave the commit past. Only two cases still exit 0, and both mean
-# "there is genuinely nothing to check": not inside a git repo, and nothing
-# staged.
+# pre-commit — candidate v3 (H21, 2026-12-09)。來源：scripts/hooks/pre-commit（117 行，已部署版）。
+# 保留（語意不變）：ci_preflight、ruff（僅 .py 有變動時）、mypy src（僅 .py 有變動時）、
+#                   fail-closed（找不到 venv / preflight 即拒絕）、無暫存變更即放行。
+# 新增（H21）：
+#   (a) 暫存清單改用 -z：已部署版的 `git diff --cached --name-only` 會把非 ASCII 檔名加引號，
+#       `grep '^(src|tests)/'` 與 `grep '\.py$'` 因此漏檢（H18 實測：ruff/mypy 整段跳過）
+#   (b) tests/ 有變動 → scripts/check_fake_tests.py tests（檔案缺失即拒絕）
+#   (c) scripts/check_test_removal.py --precommit（同名 def 重複一律擋；消失的測試宣告由 commit-msg 檢查）
+#   (d) 日誌改寫到 $GIT_COMMON_DIR/yt-precommit/（不再共用 /tmp 固定檔名）
+# 不在這裡做：Delegated-By / Reviewed-Tree / Removes-Test 宣告（pre-commit 執行時尚無 commit message）。
+# 要略過 hook：git commit --no-verify（本 hook 與 commit-msg 都會被略過；reference-transaction 仍生效）。
 
-# Not in a repo: git runs hooks from the repo root, so this should not happen.
-# Exiting 0 here cannot skip a check that would otherwise have run.
 REPO=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
-
 if ! cd "$REPO"; then
     echo "" >&2
     echo "🛑 pre-commit: 無法切換到 $REPO" >&2
@@ -28,17 +19,14 @@ if ! cd "$REPO"; then
     exit 1
 fi
 
-# Nothing staged: no gates needed. Checked before the tool checks so an empty
-# commit does not fail for an unrelated reason.
-ANY_STAGED=$(git diff --cached --name-only 2>/dev/null || true)
-[ -z "$ANY_STAGED" ] && exit 0
+# 暫存清單：-z 取得原始路徑（不加引號）；--no-renames 讓改名的舊路徑也出現。
+STAGED=$(git diff --cached --no-renames --name-only -z | tr '\0' '\n')
+[ -z "$STAGED" ] && exit 0
 
-# --- find a Python that can run the gates -----------------------------
-# Two locations, in order:
-#   $REPO/.venv          -- a plain clone
-#   worktree's venv      -- `git worktree add` produces a tree with no .venv of
-#                           its own; the shared repo's venv is the right one.
-# If neither exists we refuse. This is the case that used to be silent.
+LOGDIR="$(git rev-parse --git-common-dir)/yt-precommit"
+mkdir -p "$LOGDIR" || { echo "🛑 pre-commit: 無法建立日誌目錄 $LOGDIR（fail-closed）" >&2; exit 1; }
+
+# --- 找能跑 ruff / mypy / pytest 的 Python（保留原邏輯）---
 VENV_PY=""
 for CANDIDATE in \
     "$REPO/.venv/bin/python" \
@@ -49,7 +37,6 @@ do
         break
     fi
 done
-
 if [ -z "$VENV_PY" ]; then
     echo "" >&2
     echo "🛑 pre-commit: 找不到能跑 ruff/mypy 的 Python" >&2
@@ -61,57 +48,74 @@ if [ -z "$VENV_PY" ]; then
     exit 1
 fi
 
-# --- ci_preflight.sh must exist ---------------------------------------
-# It used to be `if [ -x ... ]; then`, so a renamed or moved script silently
-# removed the preflight from every commit.
+# --- ci_preflight.sh 必須存在（保留）---
 if [ ! -x "$REPO/scripts/ci_preflight.sh" ]; then
     echo "" >&2
     echo "🛑 pre-commit: 找不到 $REPO/scripts/ci_preflight.sh" >&2
-    echo "   這個腳本負責在推送前抓出 CI 會紅的原因。" >&2
-    echo "   它不見了，等於這道檢查消失。" >&2
+    echo "   這個腳本負責在推送前抓出 CI 會紅的原因。它不見了，等於這道檢查消失。" >&2
     exit 1
 fi
 
-# Two different questions, so do not let one short-circuit the other:
-#   PY_STAGED   -- should ruff/mypy run?  (only .py changes)
-#   ANY_STAGED  -- should preflight run?  (it also reads ci.yml and configs)
-PY_STAGED=$(git diff --cached --name-only 2>/dev/null | grep -E '\.py$' || true)
-
+PY_STAGED=$(printf '%s\n' "$STAGED" | grep -E '\.py$' || true)
+TESTS_STAGED=$(printf '%s\n' "$STAGED" | grep -E '^tests/' || true)
 FAILED=0
 
-# --- CI preflight (fastest: one grep-level scan) ----------------------
-# Names any test that shells out to a program absent from ubuntu-latest.
-# Three CI runs in a row failed on exactly this (ffmpeg, pdftotext, say);
-# catching it before the push costs a second.
-if ! "$REPO/scripts/ci_preflight.sh" >/tmp/yt-precommit-preflight.log 2>&1; then
+# --- CI preflight（保留）---
+if ! "$REPO/scripts/ci_preflight.sh" >"$LOGDIR/preflight.log" 2>&1; then
     echo ""
     echo "🛑 CI preflight 失敗（推送後 CI 會紅，原因見下）"
-    sed 's/^/   /' /tmp/yt-precommit-preflight.log
+    sed 's/^/   /' "$LOGDIR/preflight.log"
     FAILED=1
 fi
 
-# --- ruff (only when Python changed) ----------------------------------
-if [ -n "$PY_STAGED" ] && ! "$VENV_PY" -m ruff check . >/tmp/yt-precommit-ruff.log 2>&1; then
+# --- ruff（僅 .py 有變動時，保留）---
+if [ -n "$PY_STAGED" ] && ! "$VENV_PY" -m ruff check . >"$LOGDIR/ruff.log" 2>&1; then
     echo ""
     echo "🛑 ruff 失敗（未定義名稱 / 重複定義 / 死 import）"
-    sed 's/^/   /' /tmp/yt-precommit-ruff.log | head -20
-    echo "   完整輸出：/tmp/yt-precommit-ruff.log"
+    sed 's/^/   /' "$LOGDIR/ruff.log" | head -20
+    echo "   完整輸出：$LOGDIR/ruff.log"
     FAILED=1
 fi
 
-# --- mypy (only when Python changed) ----------------------------------
-if [ -n "$PY_STAGED" ] && ! "$VENV_PY" -m mypy src >/tmp/yt-precommit-mypy.log 2>&1; then
+# --- mypy（僅 .py 有變動時，保留）---
+if [ -n "$PY_STAGED" ] && ! "$VENV_PY" -m mypy src >"$LOGDIR/mypy.log" 2>&1; then
     echo ""
     echo "🛑 mypy 失敗（型別契約不一致）"
-    sed 's/^/   /' /tmp/yt-precommit-mypy.log | head -20
-    echo "   完整輸出：/tmp/yt-precommit-mypy.log"
+    sed 's/^/   /' "$LOGDIR/mypy.log" | head -20
+    echo "   完整輸出：$LOGDIR/mypy.log"
     FAILED=1
+fi
+
+# --- 假測試檢查（H21 新接線）---
+if [ -n "$TESTS_STAGED" ]; then
+    if [ ! -f "$REPO/scripts/check_fake_tests.py" ]; then
+        echo "🛑 pre-commit: 找不到 scripts/check_fake_tests.py（tests/ 有變動，此閘門不可缺）"
+        FAILED=1
+    elif ! "$VENV_PY" "$REPO/scripts/check_fake_tests.py" tests >"$LOGDIR/fake-tests.log" 2>&1; then
+        echo ""
+        echo "🛑 假測試檢查失敗"
+        sed 's/^/   /' "$LOGDIR/fake-tests.log" | head -40
+        echo "   完整輸出：$LOGDIR/fake-tests.log"
+        FAILED=1
+    fi
+fi
+
+# --- 測試重複定義 + 消失測試列表（H21 新接線；消失的宣告由 commit-msg 檢查）---
+if [ ! -f "$REPO/scripts/check_test_removal.py" ]; then
+    echo "🛑 pre-commit: 找不到 scripts/check_test_removal.py（此閘門不可缺）"
+    FAILED=1
+elif ! "$VENV_PY" "$REPO/scripts/check_test_removal.py" --precommit >"$LOGDIR/test-removal.log" 2>&1; then
+    echo ""
+    echo "🛑 測試檔有重複定義（同名 def 會靜默覆蓋前者）"
+    sed 's/^/   /' "$LOGDIR/test-removal.log" | head -40
+    FAILED=1
+else
+    [ -s "$LOGDIR/test-removal.log" ] && sed 's/^/   /' "$LOGDIR/test-removal.log"
 fi
 
 if [ "$FAILED" -ne 0 ]; then
     echo ""
-    echo "修正後再 commit。要跳過（不建議）：git commit --no-verify"
+    echo "修正後再 commit。git commit --no-verify 會略過本 hook 與 commit-msg（不建議；reference-transaction 仍生效）。"
     exit 1
 fi
-
 exit 0
