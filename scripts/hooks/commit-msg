@@ -62,7 +62,6 @@ if [ "$MODE" != none ]; then
   RUN=$(printf '%s\n' "$TR" | sed -n 's/^[Dd]elegated-[Bb]y:[[:space:]]*//p')
   printf '%s' "$RUN" | grep -Eq "$UUID_RE" || fail "Delegated-By 格式錯誤：$RUN"
   [ "$RUN" = "$NIL" ] && fail "Delegated-By 不可為 nil UUID"
-  verify_run "$RUN" "Delegated-By"
 
   # 2. Reviewed-Tree（D3）：trailer 必須等於現在索引的 tree，且有通過的審查紀錄
   N=$(printf '%s\n' "$TR" | grep -ci '^Reviewed-Tree:' || true)
@@ -72,7 +71,6 @@ if [ "$MODE" != none ]; then
   [ "$RT" = "$TREE" ] || fail "Reviewed-Tree=$RT 與目前內容 tree=$TREE 不符：審查後內容被改過，或尚未審查。請重新審查，不可改寫 trailer 湊數。"
   REVIEWER=$(python3 "$TOP/scripts/check_review_record.py" "$REVIEWS" "$TREE" "$RUN") \
     || fail "tree $TREE 沒有授權此實作者提交的審查紀錄（見上方原因）"
-  verify_run "$REVIEWER" "審查者（reviewer_run）"
 
   # 3. 測試消失必須逐條宣告（amend 時以「被改寫的 HEAD」為 head，基準為其父）
   if [ "$MODE" = amend ]; then
@@ -80,6 +78,11 @@ if [ "$MODE" != none ]; then
   else
     python3 "$TOP/scripts/check_test_removal.py" "$MSG" || fail "測試消失未宣告（見上方清單）"
   fi
+
+
+	  # --- 以上全過才呼叫 Gateway ---
+	  verify_run "$RUN" "Delegated-By"
+	  verify_run "$REVIEWER" "審查者（reviewer_run）"
 
   VALIDATED=1
 fi
