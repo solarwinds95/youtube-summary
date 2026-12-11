@@ -7,11 +7,13 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import re
 import subprocess
 import sys
 import time
+from pathlib import Path
 
 
 class AttributionError(Exception):
@@ -19,6 +21,8 @@ class AttributionError(Exception):
 
 
 SUBAGENT_RE = re.compile(r"agent:[^:]+:subagent:")
+
+REVIEW_RECORD_PATH = Path("openclaw-reviews.jsonl")
 
 
 class RealGateway:
@@ -179,3 +183,74 @@ def verify_agent_run(gw, run_id: str, role: str) -> None:
         _fail(
             f"{role}={run_id} 不是 Gateway 記錄中已成功結束的 subagent run"
         )
+def record_decision(gw, tree: str, verdict: str,
+                    reviewer_run: str, implementer_run: str,
+                    note: str) -> dict:
+    """記錄審查決策。
+
+    守規則：
+      - reviewer_run 必須存在於 Gateway 記錄且為 subagent
+      - implementer_run 必須存在於 Gateway 記錄且為 subagent
+      - reviewer 與實作者不可相同 run（自審）
+      - 兩者 sessionKey 必須不同（同 session 自審）
+
+    通過後將紀錄 append 到 REVIEW_RECORD_PATH，並回傳該紀錄。
+    """
+    s_rev = run_info(gw, reviewer_run)
+    s_impl = run_info(gw, implementer_run)
+
+    if reviewer_run == implementer_run:
+        _fail("審查者與實作者相同（自審）")
+    if s_rev == s_impl:
+        _fail("審查者與實作者相同（自審）")
+
+    rec = {
+        "ts": datetime.datetime.now(datetime.timezone.utc).isoformat(),
+        "tree": tree,
+        "verdict": verdict,
+        "reviewer_run": reviewer_run,
+        "implementer_run": implementer_run,
+        "reviewer_session": s_rev,
+        "implementer_session": s_impl,
+        "note": note,
+    }
+    with open(REVIEW_RECORD_PATH, "a", encoding="utf-8") as f:
+        f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+    print(
+        f"recorded {verdict} tree={tree} reviewer={reviewer_run} "
+        f"implementer={implementer_run}"
+    )
+    return rec
+
+
+def main(argv=None) -> int:
+    """CLI：record <tree> <verdict> <reviewer_run> <implementer_run> <note>"""
+    argv = sys.argv[1:] if argv is None else list(argv)
+    if not argv:
+        print(
+            "用法: gateway_attribution.py record <tree> <verdict> "
+            "<reviewer_run> <implementer_run> <note>",
+            file=sys.stderr,
+        )
+        return 2
+    cmd = argv[0]
+    if cmd != "record":
+        print(f"未知子命令：{cmd}", file=sys.stderr)
+        return 2
+    if len(argv) != 6:
+        print("record 需要 5 個參數：tree verdict reviewer_run implementer_run note",
+              file=sys.stderr)
+        return 2
+    _, tree, verdict, reviewer_run, implementer_run, note = argv
+    gw = RealGateway()
+    try:
+        record_decision(gw, tree, verdict, reviewer_run,
+                        implementer_run, note)
+    except AttributionError as exc:
+        print(str(exc), file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
