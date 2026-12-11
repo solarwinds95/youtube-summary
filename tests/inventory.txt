@@ -26,6 +26,12 @@ tests/guard/test_record_decision.py::test_w03_missing_run_refused
 tests/guard/test_record_decision.py::test_w04_non_subagent_refused
 tests/guard/test_record_decision.py::test_w05_valid_records_and_writes
 tests/guard/test_record_decision.py::test_w07_implementer_missing_refused
+tests/guard/test_review_flow_e2e.py::test_complete_success_path
+tests/guard/test_review_flow_e2e.py::test_delegated_by_run_missing_at_gateway
+tests/guard/test_review_flow_e2e.py::test_missing_review_record_refused
+tests/guard/test_review_flow_e2e.py::test_no_gateway_pure_text_stage_rejections
+tests/guard/test_review_flow_e2e.py::test_record_not_pass_refused
+tests/guard/test_review_flow_e2e.py::test_self_review_refused_two_layers
 tests/test_chapter_labels.py::test_chapter_label_en
 tests/test_chapter_labels.py::test_chapter_label_ja
 tests/test_chapter_labels.py::test_chapter_label_ko
