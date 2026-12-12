@@ -105,7 +105,14 @@ while read -r old new ref; do
   if [ "$new" = "$Z" ]; then                                        # 刪除
     [ -z "$cur" ] && continue
     case "$ref" in
-      refs/snapshots/*|refs/tags/*) deny "不可刪除 $ref"; continue ;;
+      refs/snapshots/*)
+        if [ "${ALLOW_SNAPSHOT_PRUNE:-}" = 1 ]; then
+          printf '%s deleted %s %s
+' "$(date -u +%FT%TZ)" "$cur" "$ref" >> "$DELLOG"
+          continue
+        fi
+        deny "不可刪除 $ref（快照輪替請設 ALLOW_SNAPSHOT_PRUNE=1）"; continue ;;
+      refs/tags/*) deny "不可刪除 $ref"; continue ;;
       HEAD|"$BRANCH") deny "不可刪除目前分支 $ref"; continue ;;
     esac
     printf '%s deleted %s %s\n' "$(date -u +%FT%TZ)" "$cur" "$ref" >> "$DELLOG"

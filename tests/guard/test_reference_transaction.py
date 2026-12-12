@@ -182,3 +182,68 @@ def test_symbolic_ref_switch_is_allowed(tmp_path: Path) -> None:
     assert r.returncode == 0
     cur = subprocess.run(["git", "symbolic-ref", "HEAD"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
     assert cur == "refs/heads/side"
+
+def test_snapshot_delete_allowed_with_prune_flag(tmp_path: Path) -> None:
+    """T1 prune-flag-exact：ALLOW_SNAPSHOT_PRUNE=1 刪 refs/snapshots/x 放行，並寫入 DELLOG。"""
+    repo, a, _ = _make_repo(tmp_path, "t13")
+    subprocess.run(["git", "update-ref", "refs/snapshots/x", a], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    env = os.environ.copy()
+    env["ALLOW_SNAPSHOT_PRUNE"] = "1"
+    r = subprocess.run(["git", "update-ref", "-d", "refs/snapshots/x"], cwd=str(repo), env=env, capture_output=True)
+    assert r.returncode == 0
+    gd_raw = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    gd = (repo / gd_raw) if not Path(gd_raw).is_absolute() else Path(gd_raw)
+    log = gd / "openclaw-deleted-refs.log"
+    assert log.exists()
+    assert "refs/snapshots/x" in log.read_text()
+
+
+def test_snapshot_delete_refused_without_prune_flag(tmp_path: Path) -> None:
+    """T1 no-flag：不設 ALLOW_SNAPSHOT_PRUNE 刪 snapshot 被擋，ref 仍在。"""
+    repo, a, _ = _make_repo(tmp_path, "t14")
+    subprocess.run(["git", "update-ref", "refs/snapshots/y", a], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    r = subprocess.run(["git", "update-ref", "-d", "refs/snapshots/y"], cwd=str(repo), capture_output=True)
+    assert r.returncode != 0
+    subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/snapshots/y"], cwd=str(repo), check=True, capture_output=True)
+
+
+def test_prune_flag_does_not_allow_tag_delete(tmp_path: Path) -> None:
+    """T1 tag-leak：ALLOW_SNAPSHOT_PRUNE=1 刪 tag v3 仍被擋，tag 不動。"""
+    repo, a, _ = _make_repo(tmp_path, "t15")
+    subprocess.run(["git", "tag", "v3", a], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    env = os.environ.copy()
+    env["ALLOW_SNAPSHOT_PRUNE"] = "1"
+    r = subprocess.run(["git", "update-ref", "-d", "refs/tags/v3"], cwd=str(repo), env=env, capture_output=True)
+    assert r.returncode != 0
+    subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/tags/v3"], cwd=str(repo), check=True, capture_output=True)
+
+
+def test_prune_flag_requires_exact_one(tmp_path: Path) -> None:
+    """T1 exact-value：ALLOW_SNAPSHOT_PRUNE=0 與 =yes 刪 snapshot 都被擋。"""
+    repo, a, _ = _make_repo(tmp_path, "t16")
+    subprocess.run(["git", "update-ref", "refs/snapshots/z0", a], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "update-ref", "refs/snapshots/z1", a], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    for val in ("0", "yes"):
+        env = os.environ.copy()
+        env["ALLOW_SNAPSHOT_PRUNE"] = val
+        r0 = subprocess.run(["git", "update-ref", "-d", f"refs/snapshots/z{0 if val == '0' else 1}"], cwd=str(repo), env=env, capture_output=True)
+        assert r0.returncode != 0
+    subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/snapshots/z0"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/snapshots/z1"], cwd=str(repo), check=True, capture_output=True)
+
+
+def test_prune_flag_does_not_allow_snapshot_rewrite(tmp_path: Path) -> None:
+    """T1 no-rewrite：ALLOW_SNAPSHOT_PRUNE=1 移動既有 snapshot s4 仍被擋。"""
+    repo, a, b = _make_repo(tmp_path, "t17")
+    subprocess.run(["git", "update-ref", "refs/snapshots/s4", a], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    env = os.environ.copy()
+    env["ALLOW_SNAPSHOT_PRUNE"] = "1"
+    r = subprocess.run(["git", "update-ref", "refs/snapshots/s4", b], cwd=str(repo), env=env, capture_output=True)
+    assert r.returncode != 0
+    cur = subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/snapshots/s4"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    assert cur == a
