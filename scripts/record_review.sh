@@ -75,5 +75,5 @@ NOW=$(git write-tree 2>/dev/null) || fail "git write-tree 失敗"
 # S2：決策與寫入交給 gateway_attribution.py 的 record 子命令
 # （self_identity、run_session、判定與內建 python 寫入器已遷出）
 python3 "$TOP/scripts/gateway_attribution.py" record \
-  "$TREE" "$VERDICT" "$REV" "$IMPL" "$NOTE"
+  "$TREE" "$VERDICT" "$REV" "$IMPL" "$NOTE" "$GD/openclaw-reviews.jsonl"
 

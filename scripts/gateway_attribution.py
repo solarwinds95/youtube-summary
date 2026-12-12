@@ -22,7 +22,7 @@ class AttributionError(Exception):
 
 SUBAGENT_RE = re.compile(r"agent:[^:]+:subagent:")
 
-REVIEW_RECORD_PATH = Path("openclaw-reviews.jsonl")
+REVIEW_RECORD_PATH = Path("openclaw-reviews.jsonl")  # 預設僅供測試；正式寫入由 record 子命令第 6 個參數覆寫為絕對路徑
 
 
 class RealGateway:
@@ -224,12 +224,12 @@ def record_decision(gw, tree: str, verdict: str,
 
 
 def main(argv=None) -> int:
-    """CLI：record <tree> <verdict> <reviewer_run> <implementer_run> <note>"""
+    """CLI：record <tree> <verdict> <reviewer_run> <implementer_run> <note> [record_path]"""
     argv = sys.argv[1:] if argv is None else list(argv)
     if not argv:
         print(
             "用法: gateway_attribution.py record <tree> <verdict> "
-            "<reviewer_run> <implementer_run> <note>",
+            "<reviewer_run> <implementer_run> <note> [record_path]",
             file=sys.stderr,
         )
         return 2
@@ -237,11 +237,17 @@ def main(argv=None) -> int:
     if cmd != "record":
         print(f"未知子命令：{cmd}", file=sys.stderr)
         return 2
-    if len(argv) != 6:
-        print("record 需要 5 個參數：tree verdict reviewer_run implementer_run note",
+    if len(argv) not in (6, 7):
+        print("record 需要 5 或 6 個參數：tree verdict reviewer_run implementer_run note [record_path]",
               file=sys.stderr)
         return 2
-    _, tree, verdict, reviewer_run, implementer_run, note = argv
+    tree, verdict, reviewer_run, implementer_run, note = argv[1:6]
+    if len(argv) == 7:
+        if not Path(argv[6]).is_absolute():
+            print("record_path 必須是絕對路徑（拒絕寫入工作樹）", file=sys.stderr)
+            return 2
+        global REVIEW_RECORD_PATH
+        REVIEW_RECORD_PATH = Path(argv[6])
     gw = RealGateway()
     try:
         record_decision(gw, tree, verdict, reviewer_run,
