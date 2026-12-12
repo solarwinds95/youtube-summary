@@ -7,6 +7,8 @@ tests/guard/test_commit_msg_gateway_last.py::test_self_review_refused
 tests/guard/test_commit_msg_gateway_last.py::test_text_checks_run_without_gateway
 tests/guard/test_commit_msg_gateway_last.py::test_unknown_run_fails_at_gateway_stage
 tests/guard/test_gateway_attribution.py::test_finished_not_active
+tests/guard/test_gateway_attribution.py::test_main_rejects_relative_record_path
+tests/guard/test_gateway_attribution.py::test_main_writes_to_given_absolute_path
 tests/guard/test_gateway_attribution.py::test_multiple_pairs_fails
 tests/guard/test_gateway_attribution.py::test_next_cursor_fails
 tests/guard/test_gateway_attribution.py::test_non_subagent_session_fails

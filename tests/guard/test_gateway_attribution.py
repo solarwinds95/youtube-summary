@@ -252,3 +252,47 @@ def test_verify_agent_run_passes():
         },
     )
     verify_agent_run(gw, "run-1", "審查者")
+
+def test_main_writes_to_given_absolute_path(tmp_path, monkeypatch):
+    """守 M1 突變：刪掉 main() 的 REVIEW_RECORD_PATH 覆寫，這條必須紅。"""
+    import gateway_attribution as ga
+
+    class OKGateway:
+        """所有驗證都過的假 Gateway。"""
+        def _run(self, run_id):
+            key = ("agent:main:subagent:reviewer"
+                   if run_id.startswith("111")
+                   else "agent:main:subagent:implementer")
+            return {"events": [{
+                "runId": run_id,
+                "sessionKey": key,
+                "action": "agent.run.finished",
+                "status": "succeeded",
+            }]}
+
+        def agent_run(self, run_id, limit=50):
+            return self._run(run_id)
+
+        def run_events(self, run_id, limit=50):
+            return self._run(run_id)
+
+    monkeypatch.setattr(ga, "RealGateway", lambda: OKGateway())
+    out = tmp_path / "reviews.jsonl"
+    rc = ga.main(["record", "deadbeef" * 5, "PASS",
+                  "11111111-1111-4111-8111-111111111111",
+                  "22222222-2222-4222-8222-222222222222",
+                  "t", str(out)])
+    assert rc == 0
+    assert out.exists(), "紀錄必須寫到第 6 個參數指定的路徑"
+
+
+def test_main_rejects_relative_record_path(tmp_path, monkeypatch):
+    """守必修 1：相對路徑必須被拒絕（rc=2）。"""
+    import gateway_attribution as ga
+    monkeypatch.chdir(tmp_path)
+    rc = ga.main(["record", "deadbeef" * 5, "PASS",
+                  "11111111-1111-4111-8111-111111111111",
+                  "22222222-2222-4222-8222-222222222222",
+                  "t", "relative.jsonl"])
+    assert rc == 2
+    assert not (tmp_path / "relative.jsonl").exists()
