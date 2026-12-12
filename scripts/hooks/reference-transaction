@@ -1,150 +1,161 @@
 #!/bin/sh
-# reference-transaction hook — 拒絕讓「目前檢出的分支」往回移
-#
-# 為什麼需要（2026-12-09 三次事故）：
-#   三次 `git reset HEAD~1` 讓 master 往回移，最後一次撤掉已 push 的 16ec8fd。
-#   pre-commit 擋不住（reset 不經過它），--no-verify 擋不住（它只略過 commit hooks）。
-#   這個 hook 在 ref 更新層攔，且 git 不提供 --no-verify 給它。
-#
-# git 傳入的 $1：preparing | prepared | committed | aborted。
-# **只有 preparing 能中止**；寫成 prepared 無效（實測）。
-#
-# ⚠ 關鍵（2026-12-09 實測，第一次寫錯的地方）：
-#   `git reset` 的 ref 清單裡**沒有 refs/heads/master**，只有
-#   `HEAD`（符號引用，指向目前分支）與 `ORIG_HEAD`、`AUTO_MERGE`。
-#   所以判準必須看 `HEAD`，不是 `refs/heads/<name>`。
-#   `HEAD` 的 old→new 就是分支指標的移動（已實測逐位元相符）。
-#
-# 逐位元比對的原因：git 傳入的是**完整 40 碼 hash**。
-# 用 ${old:0:7} 之類的截斷會讓 merge-base 永遠失敗、每筆都誤擋。
-#
-# 放行：ALLOW_REF_REWIND=1 git reset ...
-#
-# 實測（2026-12-09）：
-#   reset --hard HEAD~1（master）             → 被擋，master 沒動
-#   reset --hard <較新的 commit>（前進）       → 放行
-#   正常 commit                               → 放行
-#   no-op reset                               → 放行
-#   ALLOW_REF_REWIND=1 reset                  → 放行
-#   branch -f <branch> <舊 commit>            → 擋（refs/heads/* 路徑）
-[ "$1" = "preparing" ] || exit 0
-[ -n "${ALLOW_REF_REWIND:-}" ] && exit 0
+# reference-transaction — candidate v3 (H21, 2026-12-09). $1 ∈ preparing|prepared|committed|aborted
+# 判定在 preparing 與 prepared 兩階段都做。H21 實測（M02）：prepared 非零退出會中止交易；
+# prepared 時已持有 ref 鎖，所以在 prepared 再判一次可以關閉 preparing→寫入之間的競態。
+# committed/aborted 只消耗 marker。規則與威脅模型見 scripts/guard/GUARDRAIL-DESIGN.md。
+set -u
+Z=0000000000000000000000000000000000000000
 
-# 1. 是否為 amend（同一個 parent 集合）
+case "$1" in
+  preparing|prepared) ;;
+  committed|aborted)
+    cat >/dev/null                                   # 讀完 stdin（不讀會讓 git 寫入時遇到 EPIPE）
+    GD=$(git rev-parse --git-common-dir 2>/dev/null) && rm -f "$GD/openclaw-commit-in-progress"
+    exit 0 ;;
+  *) cat >/dev/null; exit 0 ;;
+esac
+
+GD=$(git rev-parse --git-common-dir 2>/dev/null) || { echo "🛑 rt: 無法定位 git 目錄，拒絕（fail-closed）" >&2; cat >/dev/null; exit 1; }
+TOP=$(git rev-parse --show-toplevel 2>/dev/null) || { echo "🛑 rt: 無法定位工作樹，拒絕（fail-closed）" >&2; cat >/dev/null; exit 1; }
+MARK="$GD/openclaw-commit-in-progress"
+DELLOG="$GD/openclaw-deleted-refs.log"
+OVRLOG="$GD/openclaw-overrides.log"
+BRANCH=$(git symbolic-ref -q HEAD 2>/dev/null || true)
+rc=0
+deny() { echo "🛑 reference-transaction 拒絕：$*" >&2; rc=1; }
+marker_get() { sed -n "s/^$1=//p" "$MARK" 2>/dev/null | head -1; }
+
+# marker 是否綁定這次改寫：120 秒內、移動前 head 相同、新舊 commit 同父、新 commit 的 tree 與 commit-msg 登記的相同
+marker_binds() {   # $1=cur $2=new
+  [ -f "$MARK" ] || return 1
+  m_ts=$(marker_get ts); m_head=$(marker_get head); m_tree=$(marker_get tree)
+  case "$m_ts" in ''|*[!0-9]*) return 1 ;; esac
+  [ $(( $(date +%s) - m_ts )) -lt 120 ] || return 1
+  [ "$m_head" = "$1" ] || return 1
+  [ "$(git rev-list --parents -n 1 "$2" | wc -w | tr -d ' ')" -le 2 ] || return 1   # 合併 commit 不適用
+  np=$(git rev-parse -q --verify "$2^" 2>/dev/null || echo ROOT)
+  cp=$(git rev-parse -q --verify "$1^" 2>/dev/null || echo ROOT)
+  [ "$np" = "$cp" ] || return 1
+  [ "$(git rev-parse -q --verify "$2^{tree}")" = "$m_tree" ] || return 1
+  return 0
+}
+
+# amend 放行：新 commit 自己（對父）的變更含 src/ 或 tests/ 時，marker 必須 validated=1；
+# 含 tests/ 時還要逐條檢查測試消失宣告（以新 commit 的原始訊息為準）
+amend_ok() {   # $1=cur $2=new
+  marker_binds "$1" "$2" || return 1
+  CH=$(git diff-tree -r --no-commit-id --no-renames --name-only --root -z "$2" | tr '\0' '\n' | grep -E '^(src|tests)/' || true)
+  [ -z "$CH" ] && return 0
+  [ "$(marker_get validated)" = 1 ] || return 1
+  if printf '%s\n' "$CH" | grep -q '^tests/'; then
+    TMPMSG="$GD/openclaw-amend-msg.tmp"
+    git cat-file commit "$2" > "$TMPMSG" 2>/dev/null || return 1
+    python3 "$TOP/scripts/check_test_removal.py" --amend "$TMPMSG" "$2" >&2 || return 1
+  fi
+  return 0
+}
+
+# 同父判定（變數比對，不寫臨時檔）
 _same_parents() {
-  [ -n "$OLD" ] && [ -n "$NEW" ] || return 1
-  git cat-file -p "$OLD" | sed -n 's/^parent //p' | sort > /tmp/old_parents
-  git cat-file -p "$NEW" | sed -n 's/^parent //p' | sort > /tmp/new_parents
-  diff -q /tmp/old_parents /tmp/new_parents >/dev/null
+  local old="$1" new="$2"
+  [ -n "$old" ] && [ -n "$new" ] || return 1
+  op=$(git cat-file -p "$old" | sed -n 's/^parent //p' | sort)
+  np=$(git cat-file -p "$new" | sed -n 's/^parent //p' | sort)
+  [ "$op" = "$np" ]
 }
 
-# 2. tree hash 是否相同
+# tree hash 是否相同
 _same_tree() {
-  [ "$(git rev-parse "$OLD^{tree}")" = "$(git rev-parse "$NEW^{tree}")" ]
+  [ "$(git rev-parse "${2}^{tree}")" = "$(git rev-parse "${1}^{tree}")" ]
 }
 
-# 3. 是否有 src/ 變更
+# 是否有 src/ 變更
 _has_src_changes() {
-  git diff "$OLD".."$NEW" --name-only | grep -q '^src/'
+  git diff "$1".."$2" --name-only | grep -q '^src/'
 }
 
-# 4. 是否有正確 trailer
+# 是否有正確 trailer
 _has_valid_trailer() {
-  git log -1 --format=%B "$NEW" | grep -Eqi '(Reviewed-by:|Delegated-By:|Co-authored-by:)'
+  git log -1 --format=%B "$1" | grep -Eqi '(Reviewed-by:|Delegated-By:|Co-authored-by:)'
 }
 
-# 5. marker 是否過期（檢測 timestamp 異常：ts < 1000000000 或 ts > 2000000000）
+# marker 是否過期
 _marker_expired() {
-  local msg=$(git log -1 --format=%B "$NEW")
+  local msg=$(git log -1 --format=%B "$1")
   echo "$msg" | grep -q 'ts=' || return 1
   echo "$msg" | sed -n 's/.*ts=\([0-9]\+\).*/\1/p' | \
   awk '$1 < 1000000000 {exit 1} $1 > 2000000000 {exit 1} {exit 0}'
 }
 
-# 6. 是否為 --no-verify（環境變數或訊息標記）
+# 是否為 --no-verify
 _is_no_verify() {
-  [ -n "${GIT_NO_VERIFY:-}" ] || git log -1 --format=%B "$NEW" | grep -q '^no-verify$'
+  [ -n "${GIT_NO_VERIFY:-}" ] || git log -1 --format=%B "$1" | grep -q '^no-verify$'
 }
 
-# 7. parent 數量（merge commit 判定）
+# parent 數量（merge commit 判定）
 _parent_count() {
-  git cat-file -p "$NEW" | grep -c '^parent '
+  git cat-file -p "$1" | grep -c '^parent '
 }
 
-rc=0
 while read -r old new ref; do
-  [ -n "$ref" ] || continue
-  case "$ref" in
-    HEAD|refs/heads/*) ;;
-    *) continue ;;
-  esac
-  # 刪除分支（new 全零）不算回退
-  [ "$new" = "0000000000000000000000000000000000000000" ] && continue
-  [ "$old" = "0000000000000000000000000000000000000000" ] && continue
-  OLD="$old"; NEW="$new"
-
-  # amend 放行判斷（插在 merge-base 檢查之前）
-  if _same_parents; then
-    # A10: merge commit amend（parent >= 2）-> 擋
-    if [ "$(_parent_count)" -ge 2 ]; then
+  case "$ref" in HEAD|refs/heads/*|refs/tags/*|refs/snapshots/*) ;; *) continue ;; esac
+  case "$new" in ref:*) continue ;; esac
+  # 移動前的實際值。不信 stdin 的 old：update-ref（不給 old）、branch -f、update-ref -d 的 old 都是 0000
+  cur=$(git rev-parse -q --verify "$ref" 2>/dev/null || true)
+  if [ "$new" = "$Z" ]; then                                        # 刪除
+    [ -z "$cur" ] && continue
+    case "$ref" in
+      refs/snapshots/*|refs/tags/*) deny "不可刪除 $ref"; continue ;;
+      HEAD|"$BRANCH") deny "不可刪除目前分支 $ref"; continue ;;
+    esac
+    printf '%s deleted %s %s\n' "$(date -u +%FT%TZ)" "$cur" "$ref" >> "$DELLOG"
+    continue
+  fi
+  [ -z "$cur" ] && continue                                         # 建立新 ref
+  [ "$cur" = "$new" ] && continue                                   # 不變
+  case "$ref" in refs/tags/*|refs/snapshots/*) deny "不可改寫既有 $ref"; continue ;; esac
+  git merge-base --is-ancestor "$cur" "$new" 2>/dev/null && continue    # 前進
+  if amend_ok "$cur" "$new"; then continue; fi                        # (a) 唯一 amend 放行（D1=B）
+  if _same_parents "$cur" "$new"; then                                # (c) 同父時才執行 A 類拒絕
+    if [ "$(_parent_count "$new")" -ge 2 ]; then
       {
         echo ""
         echo "🛑 拒絕：merge commit 不能用 amend（$ref）"
-        echo "   ${OLD} → ${NEW}"
-        echo "   這個 commit 有 $(_parent_count) 個 parent，amend 會破壞 merge 歷史。"
-        echo "   若需修正：請用新 commit 而非 amend，或用 ALLOW_REF_REWIND=1 強制。"
+        echo "   ${cur} → ${new}"
+        echo "   這個 commit 有 $(_parent_count "$new") 個 parent，amend 會破壞 merge 歷史。"
+        echo "   若需回退：ALLOW_REF_REWIND=1 <命令>"
         echo ""
       } >&2
-      rc=1
-      continue
+      rc=1; continue
     fi
-    # A6: marker 過期或 --no-verify -> 擋
-    if _marker_expired || _is_no_verify; then
+    if _marker_expired "$new" || _is_no_verify "$new"; then
       {
         echo ""
         echo "🛑 拒絕：審查 marker 已過期，不能用 amend 繞過（$ref）"
-        echo "   ${OLD} → ${NEW}"
+        echo "   ${cur} → ${new}"
         echo "   marker 過期（ts < 1000000000 或 ts > 2000000000）或帶有 --no-verify 標記。"
-        echo "   請重新跑審查並取得新的 trailer 後再 amend。"
+        echo "   若需回退：ALLOW_REF_REWIND=1 <命令>"
         echo ""
       } >&2
-      rc=1
-      continue
+      rc=1; continue
     fi
-    # A3: 有 src 變更但無 trailer -> 擋
-    if _has_src_changes && ! _has_valid_trailer; then
+    if _has_src_changes "$cur" "$new" && ! _has_valid_trailer "$new"; then
       {
         echo ""
         echo "🛑 拒絕：改了 src/ 但沒有審查 trailer（$ref）"
-        echo "   ${OLD} → ${NEW}"
+        echo "   ${cur} → ${new}"
         echo "   偵測到 src/ 變更，但 commit message 缺少 Reviewed-by / Delegated-By / Co-authored-by。"
-        echo "   請加上審查 trailer 後再 commit，或用 [external-contributor] 標記。"
+        echo "   若需回退：ALLOW_REF_REWIND=1 <命令>"
         echo ""
       } >&2
-      rc=1
-      continue
+      rc=1; continue
     fi
-    # A1, A2, A4, A5, A7, A8: 放行
+  fi
+  if [ "${ALLOW_REF_REWIND:-}" = 1 ]; then                          # (b) 明確覆寫：留痕
+    echo "⚠ ALLOW_REF_REWIND=1 放行回退：$ref $cur -> $new" >&2
+    printf '%s override %s %s -> %s\n' "$(date -u +%FT%TZ)" "$ref" "$cur" "$new" >> "$OVRLOG"
     continue
   fi
-
-  # 非 amend：走原有 ancestor 檢查（預設擋回退）
-  if ! git merge-base --is-ancestor "$OLD" "$NEW" 2>/dev/null; then
-    {
-      echo ""
-      echo "🛑 拒絕讓分支往回移（$ref）"
-      echo "   ${OLD} → ${NEW}"
-      echo ""
-      echo "這是 2026-12-09 三次誤 reset 後加的防線。"
-      echo "若確實需要回退："
-      echo "  ALLOW_REF_REWIND=1 git reset ..."
-      echo ""
-      echo "測試 hook 不需要建 commit、不需要 reset："
-      echo "  git hook run --ignore-missing pre-commit"
-      echo ""
-    } >&2
-    rc=1
-    continue
-  fi
+  deny "回退 $ref：$cur -> $new（非祖先，且不符合 amend 放行條件）。確需回退：ALLOW_REF_REWIND=1 <命令>"
 done
 exit $rc
