@@ -111,7 +111,7 @@ while read -r old new ref; do
 ' "$(date -u +%FT%TZ)" "$cur" "$ref" >> "$DELLOG"
           continue
         fi
-        deny "不可刪除 $ref（快照輪替請設 ALLOW_SNAPSHOT_PRUNE=1）"; continue ;;
+        deny "不可刪除 ${ref}（快照輪替請設 ALLOW_SNAPSHOT_PRUNE=1）"; continue ;;
       refs/tags/*) deny "不可刪除 $ref"; continue ;;
       HEAD|"$BRANCH") deny "不可刪除目前分支 $ref"; continue ;;
     esac
@@ -127,7 +127,7 @@ while read -r old new ref; do
     if [ "$(_parent_count "$new")" -ge 2 ]; then
       {
         echo ""
-        echo "🛑 拒絕：merge commit 不能用 amend（$ref）"
+        echo "🛑 拒絕：merge commit 不能用 amend（${ref}）"
         echo "   ${cur} → ${new}"
         echo "   這個 commit 有 $(_parent_count "$new") 個 parent，amend 會破壞 merge 歷史。"
         echo "   若需回退：ALLOW_REF_REWIND=1 <命令>"
@@ -138,7 +138,7 @@ while read -r old new ref; do
     if _marker_expired "$new" || _is_no_verify "$new"; then
       {
         echo ""
-        echo "🛑 拒絕：審查 marker 已過期，不能用 amend 繞過（$ref）"
+        echo "🛑 拒絕：審查 marker 已過期，不能用 amend 繞過（${ref}）"
         echo "   ${cur} → ${new}"
         echo "   marker 過期（ts < 1000000000 或 ts > 2000000000）或帶有 --no-verify 標記。"
         echo "   若需回退：ALLOW_REF_REWIND=1 <命令>"
@@ -149,7 +149,7 @@ while read -r old new ref; do
     if _has_src_changes "$cur" "$new" && ! _has_valid_trailer "$new"; then
       {
         echo ""
-        echo "🛑 拒絕：改了 src/ 但沒有審查 trailer（$ref）"
+        echo "🛑 拒絕：改了 src/ 但沒有審查 trailer（${ref}）"
         echo "   ${cur} → ${new}"
         echo "   偵測到 src/ 變更，但 commit message 缺少 Reviewed-by / Delegated-By / Co-authored-by。"
         echo "   若需回退：ALLOW_REF_REWIND=1 <命令>"
@@ -163,6 +163,6 @@ while read -r old new ref; do
     printf '%s override %s %s -> %s\n' "$(date -u +%FT%TZ)" "$ref" "$cur" "$new" >> "$OVRLOG"
     continue
   fi
-  deny "回退 $ref：$cur -> $new（非祖先，且不符合 amend 放行條件）。確需回退：ALLOW_REF_REWIND=1 <命令>"
+  deny "回退 ${ref}：$cur -> ${new}（非祖先，且不符合 amend 放行條件）。確需回退：ALLOW_REF_REWIND=1 <命令>"
 done
 exit $rc

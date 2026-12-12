@@ -232,7 +232,7 @@ REPORT="$OUT_DIR/CI-LOCAL-$HEAD_SHA-$MODE.md"
   echo "- 時間：$(date '+%Y-%m-%d %H:%M:%S %Z')"
   echo "- repo：\`$REPO_ROOT\`"
   echo "- HEAD：\`$HEAD_SHA\`"
-  echo "- 模式：\`$MODE\`${BASE_REF:+（base=$BASE_REF）}"
+  echo "- 模式：\`$MODE\`${BASE_REF:+（base=${BASE_REF}）}"
   echo "- Python：\`$("$PYTHON_BIN" -V 2>&1)\`"
   echo "- 未提交改動數：\`$(git status --porcelain | wc -l | tr -d ' ')\`"
   echo
