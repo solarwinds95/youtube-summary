@@ -24,7 +24,7 @@ STAGED=$(git diff --cached --no-renames --name-only -z | tr '\0' '\n')
 [ -z "$STAGED" ] && exit 0
 
 LOGDIR="$(git rev-parse --git-common-dir)/yt-precommit"
-mkdir -p "$LOGDIR" || { echo "🛑 pre-commit: 無法建立日誌目錄 $LOGDIR（fail-closed）" >&2; exit 1; }
+mkdir -p "$LOGDIR" || { echo "🛑 pre-commit: 無法建立日誌目錄 ${LOGDIR}（fail-closed）" >&2; exit 1; }
 
 # --- 找能跑 ruff / mypy / pytest 的 Python（保留原邏輯）---
 VENV_PY=""
