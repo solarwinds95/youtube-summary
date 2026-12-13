@@ -107,8 +107,7 @@ while read -r old new ref; do
     case "$ref" in
       refs/snapshots/*)
         if [ "${ALLOW_SNAPSHOT_PRUNE:-}" = 1 ]; then
-          printf '%s deleted %s %s
-' "$(date -u +%FT%TZ)" "$cur" "$ref" >> "$DELLOG"
+          printf '%s deleted %s %s\n' "$(date -u +%FT%TZ)" "$cur" "$ref" >> "$DELLOG"
           continue
         fi
         deny "不可刪除 ${ref}（快照輪替請設 ALLOW_SNAPSHOT_PRUNE=1）"; continue ;;

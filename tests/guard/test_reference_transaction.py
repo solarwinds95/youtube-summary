@@ -55,6 +55,16 @@ def _clear_allow_env() -> dict:
     return env
 
 
+
+def _utf8_locale() -> dict[str, str]:
+    """強制 C.UTF-8 並清除主機 locale / allow 變數，供子行程使用。"""
+    env = os.environ.copy()
+    for k in ("LC_ALL", "LC_CTYPE", "LANG",
+              "ALLOW_REF_REWIND", "ALLOW_SNAPSHOT_PRUNE"):
+        env.pop(k, None)
+    env["LC_ALL"] = "C.UTF-8"
+    return env
+
 def test_tag_and_snapshot_rewrite_is_refused(tmp_path: Path) -> None:
     """M01 tag-protect：既有 tag 與 snapshot 向前移動被擋，ref 值不變。"""
     repo, a, b = _make_repo(tmp_path, "t01")
@@ -154,8 +164,13 @@ def test_branch_force_without_old_is_refused(tmp_path: Path) -> None:
     repo, a, b = _make_repo(tmp_path, "t08")
     subprocess.run(["git", "branch", "side", b], cwd=str(repo), check=True, capture_output=True)
     _hook_on(repo)
-    r = subprocess.run(["git", "branch", "-f", "side", a], cwd=str(repo), capture_output=True)
+    r = subprocess.run(["git", "branch", "-f", "side", a], cwd=str(repo), env=_utf8_locale(), capture_output=True)
     assert r.returncode != 0
+    out = (r.stdout or b"") + (r.stderr or b"")
+    text = out.decode("utf-8", errors="replace")
+    assert "拒絕" in text, f"訊息被吞：{text!r}"
+    assert "side" in text, f"ref 名稱缺失：{text!r}"
+    assert "unbound variable" not in text, f"殘破輸出：{text!r}"
     side = subprocess.run(["git", "rev-parse", "side"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
     assert side == b
 
@@ -204,8 +219,12 @@ def test_snapshot_delete_refused_without_prune_flag(tmp_path: Path) -> None:
     repo, a, _ = _make_repo(tmp_path, "t14")
     subprocess.run(["git", "update-ref", "refs/snapshots/y", a], cwd=str(repo), check=True, capture_output=True)
     _hook_on(repo)
-    r = subprocess.run(["git", "update-ref", "-d", "refs/snapshots/y"], cwd=str(repo), capture_output=True)
+    r = subprocess.run(["git", "update-ref", "-d", "refs/snapshots/y"], cwd=str(repo), env=_utf8_locale(), capture_output=True)
     assert r.returncode != 0
+    out = (r.stdout or b"") + (r.stderr or b"")
+    text = out.decode("utf-8", errors="replace")
+    assert "不可刪除" in text, f"訊息被吞：{text!r}"
+    assert "ALLOW_SNAPSHOT_PRUNE=1" in text, f"訊息被吞：{text!r}"
     subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/snapshots/y"], cwd=str(repo), check=True, capture_output=True)
 
 
@@ -247,3 +266,60 @@ def test_prune_flag_does_not_allow_snapshot_rewrite(tmp_path: Path) -> None:
     assert r.returncode != 0
     cur = subprocess.run(["git", "rev-parse", "-q", "--verify", "refs/snapshots/s4"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
     assert cur == a
+
+
+def test_allow_rewind_one_does_not_bypass_src_trailer_check(tmp_path: Path) -> None:
+    """C1 R11：ALLOW_REF_REWIND=1 也擋住 src/ 改動但無 trailer 的回退。"""
+    repo, a, b = _make_repo(tmp_path, "c1")
+    # 建立與 B 同父的兄弟 commit S，改 src/app.py（無 trailer）
+    subprocess.run(["git", "reset", "-q", "--hard", a], cwd=str(repo), check=True, capture_output=True)
+    (repo / "src").mkdir()
+    (repo / "src" / "app.py").write_text("x=1\n")
+    subprocess.run(["git", "add", "src/app.py"], cwd=str(repo), check=True, capture_output=True)
+    subprocess.run(["git", "commit", "-q", "--no-verify", "-m", "sibling src"], cwd=str(repo), check=True, capture_output=True)
+    s_sha = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    # 回到 B，再開 hook 做 update-ref
+    subprocess.run(["git", "reset", "-q", "--hard", b], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    env = os.environ.copy()
+    env["ALLOW_REF_REWIND"] = "1"
+    r = subprocess.run(
+        ["git", "update-ref", "refs/heads/master", s_sha], cwd=str(repo), env=env, capture_output=True,
+    )
+    assert r.returncode != 0
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    assert head == b
+    assert "改了 src/" in r.stderr.decode()
+
+
+def test_expired_marker_blocks_no_verify_amend(tmp_path: Path) -> None:
+    """C2 R15：過期 marker 擋住 --no-verify --amend，HEAD 不動。"""
+    repo, a, b = _make_repo(tmp_path, "c2")
+    # 修改 f（非 src），stage
+    (repo / "f").write_text("c\n")
+    subprocess.run(["git", "add", "f"], cwd=str(repo), check=True, capture_output=True)
+    _hook_on(repo)
+    # 用 commit-msg 寫入 marker（validated=0）
+    msg_file = repo / "COMMIT_EDITMSG"
+    now = int(__import__("time").time())
+    msg_file.write_text(f"amend f\n\nts={now}\n")
+    r0 = subprocess.run(
+        ["/bin/sh", str(HOOK_DIR / "commit-msg"), str(msg_file)],
+        cwd=str(repo), capture_output=True,
+    )
+    assert r0.returncode == 0, r0.stderr
+    # 用 Python 把 marker 的 ts 改為 now-300（過期，超過 120 秒）
+    import re as _re
+    mark = repo / ".git" / "openclaw-commit-in-progress"
+    mtext = mark.read_text()
+    mtext2 = _re.sub(r"^ts=.*$", f"ts={now - 300}", mtext, count=1, flags=_re.M)
+    mark.write_text(mtext2)
+    # --no-verify --amend 應被擋
+    r = subprocess.run(
+        ["git", "commit", "--no-verify", "--amend", "-m", "amend f"],
+        cwd=str(repo), capture_output=True,
+    )
+    assert r.returncode != 0
+    head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=str(repo), capture_output=True, text=True).stdout.strip()
+    assert head == b
+    assert "回退" in r.stderr.decode()
