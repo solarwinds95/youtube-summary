@@ -141,6 +141,7 @@ def test_text_checks_run_without_gateway(tmp_path):
     # 應該是純文字錯誤，不是 "找不到 openclaw"
     assert "需要且只能有一個 Delegated-By trailer" in stderr
     assert "找不到 openclaw" not in stderr
+    assert not (repo / ".git" / "openclaw-commit-in-progress").exists()
 
 
 def test_gateway_called_only_after_text_checks_pass(tmp_path):
@@ -242,6 +243,7 @@ Reviewed-Tree: {bad_tree}
     result = _run_commit_msg(msg_file, repo, env)
     assert result.returncode != 0
     assert "Reviewed-Tree=" in result.stderr and "不符" in result.stderr
+    assert "審查後內容被改過" in result.stderr
 
     # Gateway 未被呼叫
     assert not _gateway_was_called(log_file), \

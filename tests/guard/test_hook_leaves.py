@@ -256,3 +256,53 @@ def test_stale_declaration_refused(tmp_path):
     )
     result = _run_commit_msg(msg_file, repo, env)
     assert "過期宣告（實際未消失）" in result.stderr
+
+
+def test_non_ascii_test_removal_refused(tmp_path):
+    """C3：非 ASCII 測試檔被移除但未宣告 Removes-Test → 拒絕。
+
+    守 MUTATE：非 ASCII 檔名不會被 git 加引號漏檢（-z）。
+    """
+    subprocess.run(["git", "init"], cwd=tmp_path, check=True,
+                   capture_output=True)
+    subprocess.run(["git", "config", "user.email", "t@t.com"], cwd=tmp_path,
+                   check=True, capture_output=True)
+    subprocess.run(["git", "config", "user.name", "T"], cwd=tmp_path,
+                   check=True, capture_output=True)
+
+    (tmp_path / "tests").mkdir()
+    nonascii = tmp_path / "tests" / "test_非ASCII測試.py"
+    content = "def test_mv():\n    pass\n"
+    nonascii.write_text(content)
+    subprocess.run(["git", "add", str(nonascii)], cwd=tmp_path, check=True,
+                   capture_output=True)
+    subprocess.run(["git", "commit", "-m", "init nonascii test"], cwd=tmp_path,
+                   check=True, capture_output=True)
+
+    # 移除該檔案（git rm，讓索引反映消失）
+    subprocess.run(["git", "rm", "--quiet", str(nonascii)], cwd=tmp_path,
+                   check=True, capture_output=True)
+
+    # symlink 需要的 scripts（commit-msg 經 $TOP/scripts/... 引用）
+    (tmp_path / "scripts").mkdir(exist_ok=True)
+    for name in ["check_review_record.py", "check_test_removal.py"]:
+        (tmp_path / "scripts" / name).symlink_to(
+            REPO / "scripts" / name)
+
+    tree = _current_tree(tmp_path)
+    fake_dir = _make_fake_openclaw(tmp_path)
+    env = _base_env()
+    env["PATH"] = f"{fake_dir}:/usr/bin:/bin:/usr/sbin:/sbin"
+    _write_reviews(tmp_path, tree, "11111111-2222-3333-4444-555555555551")
+    msg_file = tmp_path / "COMMIT_EDITMSG"
+    lines = [
+        "commit message",
+        "",
+        "Delegated-By: 11111111-2222-3333-4444-555555555551",
+        f"Reviewed-Tree: {tree}",
+    ]
+    msg_file.write_text("\n".join(lines) + "\n")
+    result = _run_commit_msg(msg_file, tmp_path, env)
+    assert result.returncode != 0
+    expected = "消失未宣告：tests/test_非ASCII測試.py::test_mv"
+    assert expected in result.stderr, f"not found in: {result.stderr!r}"
